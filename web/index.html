@@ -1,0 +1,300 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Autonomous UAV Path Planning &amp; Navigation — 3D Urban Environment</title>
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <div class="dashboard">
+    <!-- TOP BAR -->
+    <header class="top-bar">
+      <div class="title-group">
+        <h1>Autonomous UAV Path Planning &amp; Navigation</h1>
+        <span class="subtitle">Dynamic 3D Urban Simulation • Three.js &amp; Vite</span>
+      </div>
+      <div class="status-group">
+        <span id="status-badge" class="badge badge-loading">Loading City Environment...</span>
+        <span id="grid-dims" class="badge badge-neutral">256 × 256</span>
+      </div>
+    </header>
+
+    <!-- MAIN CONTENT: 3D CITY VIEWPORT + MODULAR SIDEBAR -->
+    <main class="main-area">
+      <section class="viewport-container">
+        <div id="canvas-host" class="canvas-host"></div>
+        <div class="camera-bar" role="group" aria-label="Camera Presets">
+          <button id="cam-iso" class="cam-btn active">Isometric</button>
+          <button id="cam-elevated" class="cam-btn">Elevated</button>
+          <button id="cam-top" class="cam-btn">Top-Down</button>
+          <button id="cam-persp" class="cam-btn">Perspective</button>
+          <button id="cam-follow" class="cam-btn">Follow UAV</button>
+          <button id="cam-cockpit" class="cam-btn">Cockpit</button>
+          <button id="cam-reset" class="cam-btn">Reset</button>
+        </div>
+        <div class="viewport-hint">
+          Drag to orbit • Scroll to zoom • Right-drag to pan • Click city to set Start / Destination
+        </div>
+      </section>
+
+      <aside class="side-panel">
+        <!-- A. MISSION & FLIGHT CONTROLS -->
+        <div class="panel-card">
+          <h2>Mission Controls</h2>
+          <div style="display:flex; gap:6px; margin-bottom:6px;">
+            <button id="btn-spawn-uav" class="btn" style="flex:1;">Spawn UAV</button>
+            <button id="btn-start-flight" class="btn btn-primary" style="flex:1;" disabled>Start Mission</button>
+          </div>
+          <div style="display:flex; gap:6px; margin-bottom:8px;">
+            <button id="btn-pause-flight" class="btn" style="flex:1;" disabled>Pause</button>
+            <button id="btn-reset-flight" class="btn" style="flex:1;" disabled>Reset</button>
+          </div>
+          <div class="stat-grid" style="margin-bottom:6px;">
+            <div class="stat-row">
+              <span>Cruise Speed (<strong id="val-speed">16</strong> u/s)</span>
+              <input type="range" id="range-speed" min="4" max="36" step="2" value="16" style="width:105px;" />
+            </div>
+            <div class="stat-row">
+              <span>Algorithm</span>
+              <select id="select-algo" class="select-input">
+                <option value="astar" selected>A* (Gold)</option>
+                <option value="dijkstra">Dijkstra (Purple)</option>
+                <option value="compare">Compare Both</option>
+              </select>
+            </div>
+            <div class="stat-row">
+              <span>Grid Spacing</span>
+              <select id="select-spacing" class="select-input">
+                <option value="2" selected>2 u (128×128)</option>
+                <option value="4">4 u (64×64)</option>
+              </select>
+            </div>
+          </div>
+          <div class="toggle-list" style="margin-bottom:6px;">
+            <label class="toggle-item"><input type="checkbox" id="tog-smooth" /> Safe Path Smoothing (Green)</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-explored" /> Show Explored Nodes</label>
+          </div>
+          <div style="display:flex; gap:6px; margin-bottom:6px;">
+            <button id="btn-calc-path" class="btn btn-primary" style="flex:1;">Calculate Path</button>
+            <button id="btn-clear-path" class="btn">Clear</button>
+          </div>
+          <div id="uav-status-msg" class="empty-hint">Calculate a path, then click Spawn UAV.</div>
+          <div id="path-status" class="empty-hint" style="margin-top:4px;">Click Calculate Path to plan a route.</div>
+        </div>
+
+        <!-- C & D. LIVE SIMULATION HUD & SAFETY STATUS -->
+        <div class="panel-card">
+          <h2>Live Simulation HUD &amp; Safety</h2>
+          <div id="hud-safety-banner" class="safety-banner safety-normal">NORMAL_FLIGHT • CLEAR</div>
+          <div class="stat-grid">
+            <div class="stat-row"><span>Mission State</span><strong id="uav-state">IDLE</strong></div>
+            <div class="stat-row"><span>Avoidance State</span><strong id="av-state">NORMAL_FLIGHT</strong></div>
+            <div class="stat-row"><span>Risk Level</span><strong id="av-risk">CLEAR</strong></div>
+            <div class="stat-row"><span>UAV Position</span><strong id="uav-pos">--</strong></div>
+            <div class="stat-row"><span>Altitude / Speed</span><strong><span id="uav-alt">--</span> • <span id="uav-speed">--</span></strong></div>
+            <div class="stat-row"><span>Waypoint / Progress</span><strong><span id="uav-wp">--</span> (<span id="uav-prog">0%</span>)</strong></div>
+            <div class="stat-row"><span>Dist / Remaining</span><strong><span id="uav-dist">--</span> / <span id="uav-rem">--</span></strong></div>
+            <div class="stat-row"><span>Active Algorithm</span><strong id="uav-algo">ASTAR</strong></div>
+            <div class="stat-row"><span>Active Route</span><strong id="av-route">Original</strong></div>
+            <div class="stat-row"><span>Conflict / CPA</span><strong><span id="av-obstacle">--</span> • <span id="av-tcpa">--</span></strong></div>
+            <div class="stat-row"><span>Min Predicted Sep</span><strong id="av-min-sep">--</strong></div>
+            <div class="stat-row"><span>Replans</span><strong id="av-replans">0</strong></div>
+          </div>
+          <div class="toggle-list" style="margin-top:8px;">
+            <label class="toggle-item"><input type="checkbox" id="tog-avoidance" checked /> Enable Dynamic Avoidance</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-safety-zones" checked /> Show Safety Zones</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-alt-route" checked /> Show Alternative Route</label>
+          </div>
+        </div>
+
+        <!-- MISSION ANALYTICS & ALGORITHM COMPARISON -->
+        <div class="panel-card">
+          <h2>Mission Analytics</h2>
+          <div class="stat-grid">
+            <div class="stat-row"><span>Mission Status</span><strong id="an-status">IDLE</strong></div>
+            <div class="stat-row"><span>Planning Time</span><strong id="an-plan-time">--</strong></div>
+            <div class="stat-row"><span>Graph Path Cost</span><strong id="an-graph-cost">--</strong></div>
+            <div class="stat-row"><span>Geometric Length</span><strong id="an-geom-len">--</strong></div>
+            <div class="stat-row"><span>Nodes Explored</span><strong id="an-explored">--</strong></div>
+            <div class="stat-row"><span>Path Nodes</span><strong id="pm-nodes">--</strong></div>
+            <div class="stat-row"><span>Replans</span><strong id="an-replans">0</strong></div>
+            <div class="stat-row"><span>Mission Duration</span><strong id="an-duration">--</strong></div>
+            <div class="stat-row"><span>Min Observed Sep</span><strong id="an-min-sep">--</strong></div>
+            <div class="stat-row"><span>Safety Violations</span><strong id="an-violations">0</strong></div>
+          </div>
+          <div id="compare-metrics" class="hidden" style="margin-top:8px; border-top:1px solid var(--border); padding-top:6px;">
+            <div id="cmp-config-label" class="empty-hint" style="margin-bottom:4px;">Identical Graph Comparison</div>
+            <div class="stat-grid">
+              <div class="stat-row"><span>Dijkstra Time / Explored</span><strong id="cmp-dijkstra">--</strong></div>
+              <div class="stat-row"><span>A* Time / Explored</span><strong id="cmp-astar">--</strong></div>
+              <div class="stat-row"><span>Cost Match</span><strong id="cmp-cost-match">--</strong></div>
+              <div class="stat-row"><span>Path Length (D / A*)</span><strong id="cmp-length">--</strong></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- B. SENSORS & DYNAMIC OBSTACLES -->
+        <div class="panel-card">
+          <h2>Sensors &amp; Dynamic Obstacles</h2>
+          <div style="display:flex; gap:6px; margin-bottom:8px;">
+            <button id="btn-obs-random" class="btn btn-primary" style="flex:1;">Random Mode</button>
+            <button id="btn-obs-controlled" class="btn" style="flex:1;">Controlled Test</button>
+          </div>
+          <div class="toggle-list" style="margin-bottom:8px;">
+            <label class="toggle-item"><input type="checkbox" id="tog-sensors" checked /> Enable Raycast Sensors</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-sensor-rays" checked /> Show Sensor Rays</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-sensor-vertical" checked /> Show Vertical Rays (3D)</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-sensor-down" /> Downward Sensor</label>
+          </div>
+          <div id="random-obstacle-controls" class="stat-grid" style="margin-bottom:8px;">
+            <div class="stat-row">
+              <span>Birds</span>
+              <span style="display:inline-flex; align-items:center; gap:6px;">
+                <button id="btn-bird-dec" class="mini-btn" aria-label="Remove bird">−</button>
+                <strong id="val-bird-count" style="min-width:20px; text-align:center;">6</strong>
+                <button id="btn-bird-inc" class="mini-btn" aria-label="Add bird">+</button>
+              </span>
+            </div>
+            <div class="stat-row">
+              <span>Other UAVs</span>
+              <span style="display:inline-flex; align-items:center; gap:6px;">
+                <button id="btn-uav-dec" class="mini-btn" aria-label="Remove other UAV">−</button>
+                <strong id="val-uav-count" style="min-width:20px; text-align:center;">3</strong>
+                <button id="btn-uav-inc" class="mini-btn" aria-label="Add other UAV">+</button>
+              </span>
+            </div>
+          </div>
+          <div id="controlled-obstacle-controls" class="hidden" style="margin-bottom:8px;">
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-bottom:6px;">
+              <button id="ctrl-p-cross" class="mini-btn">1. Bird Cross</button>
+              <button id="ctrl-p-descend" class="mini-btn">2. Bird Descend</button>
+              <button id="ctrl-p-headon" class="mini-btn">3. UAV Head-On</button>
+              <button id="ctrl-p-parallel" class="mini-btn">4. Parallel Safe</button>
+              <button id="ctrl-p-away" class="mini-btn">5. Move Away</button>
+              <button id="ctrl-p-multi" class="mini-btn">6. Multi Converge</button>
+            </div>
+            <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+              <label class="toggle-item"><input type="checkbox" id="tog-ctrl-debug" checked /> Show Trajectory Aids</label>
+              <button id="btn-ctrl-reset" class="mini-btn">Reset Test</button>
+            </div>
+            <details style="margin-bottom:6px; border:1px solid var(--border); border-radius:6px; padding:6px;">
+              <summary style="cursor:pointer; font-size:11px; color:var(--text-muted);">Custom Obstacle Config</summary>
+              <div class="stat-grid" style="margin-top:6px;">
+                <div class="stat-row">
+                  <span>Type</span>
+                  <select id="ctrl-type" class="select-input">
+                    <option value="bird">Bird</option>
+                    <option value="other_uav">Other UAV</option>
+                  </select>
+                </div>
+                <div class="stat-row">
+                  <span>Scenario</span>
+                  <select id="ctrl-scenario" class="select-input">
+                    <option value="CROSS_ROUTE">Cross Route</option>
+                    <option value="DESCEND_ABOVE">Descend Above</option>
+                    <option value="ASCEND_BELOW">Ascend Below</option>
+                    <option value="HEAD_ON">Head-On</option>
+                    <option value="PARALLEL">Parallel</option>
+                    <option value="MOVE_AWAY">Move Away</option>
+                    <option value="STATIONARY">Stationary</option>
+                  </select>
+                </div>
+                <div class="stat-row">
+                  <span>Start X / Y / Z</span>
+                  <span style="display:inline-flex; gap:3px;">
+                    <input id="ctrl-x" type="number" class="select-input" style="width:46px;" placeholder="Auto" min="-126" max="126" />
+                    <input id="ctrl-y" type="number" class="select-input" style="width:42px;" placeholder="Auto" min="2" max="42" />
+                    <input id="ctrl-z" type="number" class="select-input" style="width:46px;" placeholder="Auto" min="-126" max="126" />
+                  </span>
+                </div>
+                <div class="stat-row">
+                  <span>Speed (u/s)</span>
+                  <input id="ctrl-speed" type="number" class="select-input" style="width:60px;" value="10" min="0" max="35" />
+                </div>
+              </div>
+              <button id="btn-ctrl-spawn" class="btn btn-primary" style="width:100%; margin-top:6px;">+ Spawn Controlled</button>
+            </details>
+            <div id="ctrl-obstacle-list" style="display:flex; flex-direction:column; gap:4px; max-height:95px; overflow-y:auto;"></div>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-row"><span>Detection Status</span><strong id="sen-status">STANDBY</strong></div>
+            <div class="stat-row"><span>Active Obstacles</span><strong id="sen-active-obs">9</strong></div>
+            <div class="stat-row"><span>Live / Retained</span><strong id="sen-detected">0 live / 0 ret</strong></div>
+            <div class="stat-row"><span>Obstacle</span><strong id="sen-closest-type">--</strong></div>
+            <div class="stat-row"><span>Closest Dist (3D)</span><strong id="sen-closest-dist">--</strong></div>
+            <div class="stat-row"><span>Rel Altitude</span><strong id="sen-rel-alt">--</strong></div>
+            <div class="stat-row"><span>Triggered Sensor</span><strong id="sen-closest-sensor">--</strong></div>
+          </div>
+        </div>
+
+        <!-- MISSION LOCATIONS -->
+        <details class="panel-card" open>
+          <summary style="cursor:pointer; font-weight:600; margin-bottom:8px;">Mission Locations</summary>
+          <div style="display:flex; gap:6px; margin-bottom:8px;">
+            <button id="btn-mode-start" class="btn btn-primary" style="flex:1;">Select Start</button>
+            <button id="btn-mode-dest" class="btn" style="flex:1;">Select Dest</button>
+          </div>
+          <div class="stat-grid" style="margin-bottom:8px;">
+            <div class="stat-row">
+              <span>Target Altitude</span>
+              <select id="select-altitude" class="select-input">
+                <option value="0">8 u (Layer 0)</option>
+                <option value="1">14 u (Layer 1)</option>
+                <option value="2">20 u (Layer 2)</option>
+                <option value="3">26 u (Layer 3)</option>
+                <option value="4">32 u (Layer 4)</option>
+              </select>
+            </div>
+            <div class="stat-row"><span>Start Node</span><strong id="val-start">--</strong></div>
+            <div class="stat-row"><span>Dest Node</span><strong id="val-dest">--</strong></div>
+          </div>
+          <div id="selection-feedback" class="empty-hint" style="margin-bottom:8px;">
+            Click any open road, plaza, or park to place marker.
+          </div>
+          <div style="display:flex; gap:4px; flex-wrap:wrap;">
+            <button id="preset-1" class="mini-btn" style="flex:1;">Park→DT</button>
+            <button id="preset-2" class="mini-btn" style="flex:1;">S→N</button>
+            <button id="preset-3" class="mini-btn" style="flex:1;">W→E</button>
+            <button id="btn-clear-markers" class="mini-btn">Clear</button>
+          </div>
+        </details>
+
+        <!-- NAVIGATION GRID & COLLISION (COLLAPSIBLE) -->
+        <details class="panel-card">
+          <summary style="cursor:pointer; font-weight:600; margin-bottom:8px;">Navigation Grid &amp; City Stats</summary>
+          <div class="stat-grid" style="margin-bottom:8px;">
+            <div class="stat-row">
+              <span>Visible Layer</span>
+              <select id="select-vis-layer" class="select-input">
+                <option value="-1">All Layers (5)</option>
+                <option value="0" selected>8 u (Layer 0)</option>
+                <option value="1">14 u (Layer 1)</option>
+                <option value="2">20 u (Layer 2)</option>
+                <option value="3">26 u (Layer 3)</option>
+                <option value="4">32 u (Layer 4)</option>
+              </select>
+            </div>
+          </div>
+          <div class="toggle-list" style="margin-bottom:8px;">
+            <label class="toggle-item"><input type="checkbox" id="tog-grid" checked /> Show Navigation Grid</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-valid" checked /> Valid Nodes (Cyan)</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-blocked" checked /> Blocked Nodes (Red)</label>
+            <label class="toggle-item"><input type="checkbox" id="tog-bounds" /> Building Collision AABBs</label>
+          </div>
+          <div class="stat-grid">
+            <div class="stat-row"><span>Grid Dimensions</span><strong id="nav-dims">--</strong></div>
+            <div class="stat-row"><span>Total / Valid / Blocked</span><strong><span id="nav-total">--</span> / <span id="nav-valid">--</span> / <span id="nav-blocked">--</span></strong></div>
+            <div class="stat-row"><span>Build Time</span><strong id="nav-time">--</strong></div>
+            <div class="stat-row"><span>Buildings (AABBs)</span><strong id="stat-buildings">--</strong></div>
+            <div class="stat-row"><span>Max Building Height</span><strong id="stat-max-height">--</strong></div>
+            <div class="stat-row"><span>Trees / Traffic</span><strong><span id="stat-trees">--</span> / <span id="stat-traffic">--</span></strong></div>
+          </div>
+        </details>
+      </aside>
+    </main>
+  </div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

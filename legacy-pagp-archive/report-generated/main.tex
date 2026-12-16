@@ -1,0 +1,46 @@
+% ============================================================
+% PARALLEL URBAN HEAT ISLAND SIMULATION USING OpenMP AND MPI
+% Final-year B.Tech CSE Project Report (PAGP)
+% RV College of Engineering, Bengaluru
+%
+% Build: pdflatex main -> pdflatex main (twice, for TOC/lists)
+% The report follows the RVCE ReportTemplate structure.
+% ============================================================
+\documentclass[12pt,a4paper]{report}
+
+\input{preamble}
+\input{metadata}
+
+\begin{document}
+\justifying
+
+% ------------------------- Front matter -------------------------
+\input{sections/titlepage}
+\input{sections/certificate}
+\input{sections/declaration}
+\input{sections/acknowledgement}
+\input{sections/abstract}
+
+\tableofcontents
+\newpage
+\listoffigures
+\newpage
+\listoftables
+\newpage
+\input{sections/abbreviations}
+
+% ------------------------- Main chapters ------------------------
+\input{chapters/01_introduction}
+\input{chapters/02_literature_survey}
+\input{chapters/03_architecture}
+\input{chapters/04_mathematical_model}
+\input{chapters/05_parallel_implementation}
+\input{chapters/06_visualisation}
+\input{chapters/07_results}
+\input{chapters/08_testing}
+\input{chapters/09_conclusion}
+
+% ------------------------- References ---------------------------
+\input{sections/bibliography}
+
+\end{document}

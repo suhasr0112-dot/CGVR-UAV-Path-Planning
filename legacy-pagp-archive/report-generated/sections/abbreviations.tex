@@ -1,0 +1,58 @@
+% ============================================================
+% ABBREVIATIONS AND SYMBOLS
+% ============================================================
+
+\chapter*{Abbreviations and Symbols}
+\addcontentsline{toc}{chapter}{Abbreviations and Symbols}
+
+\section*{Abbreviations}
+\begin{tabular}{@{}p{0.20\textwidth}p{0.74\textwidth}@{}}
+\textbf{UHI}      & Urban Heat Island \\
+\textbf{PAGP}     & Parallel Algorithms and Programming \\
+\textbf{OpenMP}   & Open Multi-Processing \\
+\textbf{MPI}      & Message Passing Interface \\
+\textbf{MS-MPI}   & Microsoft Message Passing Interface \\
+\textbf{HPC}      & High-Performance Computing \\
+\textbf{CPU}      & Central Processing Unit \\
+\textbf{GPU}      & Graphics Processing Unit \\
+\textbf{SIMD}     & Single Instruction, Multiple Data \\
+\textbf{FTCS}     & Forward Time, Central Space \\
+\textbf{PDE}      & Partial Differential Equation \\
+\textbf{CFL}      & Courant--Friedrichs--Lewy \\
+\textbf{RMSE}     & Root Mean Square Error \\
+\textbf{CSV}      & Comma-Separated Values \\
+\textbf{JSON}     & JavaScript Object Notation \\
+\textbf{HTML}     & HyperText Markup Language \\
+\textbf{CSS}      & Cascading Style Sheets \\
+\textbf{API}      & Application Programming Interface \\
+\textbf{UI}       & User Interface \\
+\textbf{3D}       & Three-Dimensional \\
+\textbf{TLB}      & Translation Lookaside Buffer \\
+\textbf{NUMA}     & Non-Uniform Memory Access \\
+\textbf{RVCE}     & R. V. College of Engineering \\
+\textbf{VTU}      & Visvesvaraya Technological University \\
+\textbf{USN}      & University Seat Number \\
+\end{tabular}
+
+\vspace{0.7cm}
+\section*{Symbols}
+\begin{tabular}{@{}p{0.20\textwidth}p{0.74\textwidth}@{}}
+$T^{n}_{i,j}$        & Temperature of cell $(i,j)$ at time step $n$ (\degC) \\
+$T_{\mathrm{amb}}$   & Ambient and fixed boundary temperature (\degC) \\
+$T_{\mathrm{eq}}$    & Isolated equilibrium temperature of a material (\degC) \\
+$\alpha$             & Effective thermal diffusion coefficient \\
+$\Delta t$           & Time step (abstract unit) \\
+$\Delta x$           & Grid spacing (abstract unit) \\
+$r$                  & Diffusion number, $r = \alpha \Delta t / (\Delta x)^2$ \\
+$q_m$                & Solar absorption rate of material $m$ (\degC\ per step) \\
+$\gamma_m$           & Newtonian cooling coefficient of material $m$ \\
+$H,\,W$              & Grid height and width in cells \\
+$N$                  & Grid dimension for a square $N\times N$ grid \\
+$K$                  & Number of time iterations \\
+$p$                  & Number of threads or MPI processes \\
+$S(p)$               & Speedup, $T_{\mathrm{serial}} / T_{\mathrm{parallel}}(p)$ \\
+$E(p)$               & Parallel efficiency, $S(p)/p \times 100\%$ \\
+$A$                  & Arithmetic intensity (floating-point operations per byte) \\
+$\tau_{\mathrm{comm}}$ & Communication time per time step (MPI) \\
+$\tau_{\mathrm{comp}}$ & Computation time per time step \\
+\end{tabular}

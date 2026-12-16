@@ -1,0 +1,548 @@
+% ============================================================
+% CHAPTER 7: EXPERIMENTAL SETUP AND RESULTS
+% ============================================================
+
+\chapter{Experimental Setup and Results}
+\label{ch:results}
+
+This chapter reports the measurements. It states the experimental
+configuration and methodology, presents the simulated field, reports the
+OpenMP (Section~\ref{sec:omp-results}) and MPI
+(Section~\ref{sec:mpi-results}) results in separate tables, compares the two parallel
+models, and analyses the configurations that deviate from ideal scaling.
+All numbers in this chapter were produced by the compiled executables on
+the machine described in Table~\ref{tab:environment}; none were estimated
+or transcribed from another source.
+
+\section{Experimental Configuration}
+
+Table~\ref{tab:experiment} lists the parameters held constant across all
+benchmark runs. The grid size, the number of workers, and the parallel
+model are the only independent variables. The seed, iteration count,
+material coefficients, and numerical constants are identical for every
+configuration, so differences in time cannot be attributed to a different
+problem.
+
+\begin{table}[htbp]
+\centering
+\caption{Controlled parameters of the benchmark experiments.}
+\label{tab:experiment}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.2cm}X@{}}
+\toprule
+\textbf{Parameter} & \textbf{Value} \\
+\midrule
+Grid sizes & $256\times256$, $512\times512$, $1024\times1024$, $2048\times2048$ \\
+Iterations & 500 \\
+Seed & 42 \\
+Ambient temperature & $27.0$\,\degC \\
+Diffusion coefficient $\alpha$ & 0.15 \\
+Time step $\Delta t$ & 1.0 \\
+Grid spacing $\Delta x$ & 1.0 \\
+Diffusion number $r$ & 0.15 \\
+Stability quantity $4r+\gamma_{\max}\Delta t$ & 0.64 (stable) \\
+OpenMP thread counts & 1, 2, 4, 8 \\
+MPI process counts & 1, 2, 4 \\
+Warm-up runs & 1 per configuration \\
+Timed repetitions & 3 per configuration \\
+Reported statistic & Median of the three timed runs \\
+Numerical tolerance & $10^{-12}$\,\degC\ maximum absolute difference \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Measurement Methodology}
+
+The OpenMP benchmark program \code{benchmark.exe} constructs a base grid
+for each size once, outside the timed region. For every configuration it
+performs one warm-up run on a copy of the base grid, then three timed
+runs on fresh copies. Each run starts from the identical initial state,
+so no configuration benefits from a partially evolved field. The timer
+is \code{std::chrono::steady\_clock}, and the reported value is the
+median of the three samples. The minimum and average are also recorded in
+\code{benchmark\_results.csv}.
+
+The MPI benchmark program \code{mpi\_sim.exe}, run once per process
+count, follows the same pattern. Rank~0 times a serial reference on the
+same grid and records its median, while all ranks run the MPI solver with
+a warm-up and three timed repetitions. The MPI time is measured with
+\code{MPI\_Wtime} around the time-step loop, reduced with \code{MPI\_MAX}
+so that the slowest rank determines the reported value. Scatter, gather,
+buffer allocation, validation, and file output are outside the timed
+region. The three process counts are launched as separate
+\code{mpiexec} invocations so that process startup does not appear in the
+measurement.
+
+Every configuration is gated on correctness. The benchmark computes the
+maximum absolute difference between the parallel field and the serial
+reference, and marks the configuration PASS only if the difference is at
+most $10^{-12}$\,\degC\ and the field passes the finiteness, bounds, and
+boundary checks. A configuration that is fast but wrong is therefore
+reported as a failure rather than as a result.
+
+\subsection{Measurement Caveats}
+
+Three caveats apply to all numbers in this chapter. First, the machine is
+a laptop, not an isolated benchmark node. Background processes, thermal
+state, and frequency scaling were not controlled, so run-to-run variation
+of a few percent is expected. Second, the benchmark records three
+repetitions, which is enough to reject a gross outlier but not enough for
+a confidence interval. Third, the serial baseline is measured by each
+harness separately. The OpenMP harness and the MPI harness produce
+different serial medians for the same grid, sometimes by a large margin,
+as discussed in Section~\ref{sec:crossmodel}. Cross-harness comparisons
+are therefore made on absolute medians with the baselines stated, not by
+dividing one harness's speedup by another's.
+
+\section{Simulation Output}
+
+Figure~\ref{fig:heatmap} shows the final temperature field of the default
+$256\times256$, 500-step run. The field is smooth, with warm roads and
+rooftop blocks, cool parks, and a cold lake surrounded by a vegetation
+buffer. The boundary is at ambient, as required. The maximum is not
+located in the centre of a hot block but at a cell whose neighbours are
+also warm, which is the expected consequence of diffusion: an isolated
+hot cell loses heat to its neighbours, whereas a hot neighbourhood
+retains it.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.86\textwidth]{temperature_heatmap_256.png}
+\caption{Final temperature field after 500 steps on the default
+$256\times256$ grid. The colour scale spans $27$--$49$\,\degC; the
+measured maximum is $45.36$\,\degC.}
+\label{fig:heatmap}
+\end{figure}
+
+Table~\ref{tab:finalstats} summarises the final field. The average
+temperature is $39.36$\,\degC, which is $12.36$\,\degC\ above ambient.
+About one third of the grid is at or above $42$\,\degC, and about one
+tenth is at or below $29.5$\,\degC. The distribution is therefore not a
+narrow band around the mean: the city contains both genuinely hot and
+genuinely cool regions, which is what the visual modes are designed to
+show.
+
+\begin{table}[htbp]
+\centering
+\caption{Global statistics of the final $256\times256$, 500-step field.}
+\label{tab:finalstats}
+\small
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Statistic} & \textbf{Value} \\
+\midrule
+Minimum temperature & $27.0000$\,\degC \\
+Maximum temperature & $45.3588$\,\degC \\
+Average temperature & $39.3569$\,\degC \\
+Average excess over ambient & $+12.3569$\,\degC \\
+Cells at or above $42$\,\degC & 21{,}719 (33.14\%) \\
+Cells at or below $29.5$\,\degC & 6{,}485 (9.90\%) \\
+Hottest cell & column $100$, row $225$, asphalt, $45.3588$\,\degC \\
+Grid cells & 65{,}536 \\
+Exported frames & 21 (iterations 0 to 500, interval 25) \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Table~\ref{tab:materialstats} breaks the field down by material. The
+ordering follows the equilibrium analysis of Chapter~\ref{ch:model}:
+asphalt has the highest average, rooftops follow, concrete is lower,
+vegetation is close to ambient, and water is the coolest. The minimum
+values are also informative. Water's minimum is $27.50$\,\degC, only
+$0.50$\,\degC\ above ambient, while asphalt reaches the ambient floor at
+some boundary cells because the fixed border is included in its material
+class. The maximum asphalt value, $45.36$\,\degC, is below its isolated
+equilibrium of $49.0$\,\degC\ because diffusion continuously carries heat
+into neighbouring cooler cells.
+
+\begin{table}[htbp]
+\centering
+\caption{Per-material statistics of the final frame, computed by the
+dashboard analytics from the exported CSV.}
+\label{tab:materialstats}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Material} & \textbf{Cells} & \textbf{Avg (\degC)} & \textbf{Min (\degC)} & \textbf{Max (\degC)} & \textbf{Avg $\Delta T$} \\
+\midrule
+Asphalt    & 21{,}376 & 41.71 & 27.00 & 45.36 & $+14.71$ \\
+Rooftops   & 15{,}185 & 41.00 & 34.12 & 43.34 & $+14.00$ \\
+Concrete   & 21{,}287 & 39.54 & 27.00 & 43.94 & $+12.54$ \\
+Vegetation &  4{,}524 & 30.09 & 28.23 & 37.34 & $+3.09$ \\
+Water      &  3{,}164 & 27.59 & 27.50 & 28.28 & $+0.59$ \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{OpenMP Results}
+\label{sec:omp-results}
+
+Table~\ref{tab:ompresults} reports the OpenMP medians for all twenty
+configurations. The serial row for each grid is the baseline used to
+compute the OpenMP speedup. All twenty configurations passed the
+correctness gate with a maximum absolute error of $0.000\times10^{0}$\,\degC.
+
+\begin{table}[htbp]
+\centering
+\caption{OpenMP benchmark results (median of three timed runs after one
+warm-up; 500 iterations; seed 42).}
+\label{tab:ompresults}
+\footnotesize
+\begin{tabular}{@{}rrrrrrl@{}}
+\toprule
+\textbf{Grid} & \textbf{Mode} & \textbf{$p$} & \textbf{Median (ms)} & \textbf{$S(p)$} & \textbf{$E(p)$ (\%)} & \textbf{Status} \\
+\midrule
+$256^2$ & Serial & 1 & 117.6379 & 1.0000 & 100.00 & PASS \\
+$256^2$ & OpenMP & 1 & 124.6000 & 0.9441 & 94.41 & PASS \\
+$256^2$ & OpenMP & 2 & 65.6405 & 1.7922 & 89.61 & PASS \\
+$256^2$ & OpenMP & 4 & 69.7131 & 1.6875 & 42.19 & PASS \\
+$256^2$ & OpenMP & 8 & 48.3130 & 2.4349 & 30.44 & PASS \\
+\midrule
+$512^2$ & Serial & 1 & 504.5016 & 1.0000 & 100.00 & PASS \\
+$512^2$ & OpenMP & 1 & 534.8898 & 0.9432 & 94.32 & PASS \\
+$512^2$ & OpenMP & 2 & 309.2303 & 1.6315 & 81.57 & PASS \\
+$512^2$ & OpenMP & 4 & 290.6597 & 1.7357 & 43.39 & PASS \\
+$512^2$ & OpenMP & 8 & 212.2970 & 2.3764 & 29.70 & PASS \\
+\midrule
+$1024^2$ & Serial & 1 & 2265.4894 & 1.0000 & 100.00 & PASS \\
+$1024^2$ & OpenMP & 1 & 2294.0044 & 0.9876 & 98.76 & PASS \\
+$1024^2$ & OpenMP & 2 & 1489.3381 & 1.5211 & 76.06 & PASS \\
+$1024^2$ & OpenMP & 4 & 2039.8125 & 1.1106 & 27.77 & PASS \\
+$1024^2$ & OpenMP & 8 & 1704.6340 & 1.3290 & 16.61 & PASS \\
+\midrule
+$2048^2$ & Serial & 1 & 11551.6782 & 1.0000 & 100.00 & PASS \\
+$2048^2$ & OpenMP & 1 & 10903.2415 & 1.0595 & 105.95 & PASS \\
+$2048^2$ & OpenMP & 2 & 7013.8180 & 1.6470 & 82.35 & PASS \\
+$2048^2$ & OpenMP & 4 & 6085.6795 & 1.8982 & 47.45 & PASS \\
+$2048^2$ & OpenMP & 8 & 5836.5392 & 1.9792 & 24.74 & PASS \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Scaling by Grid Size}
+
+The results fall into two groups. On the two smaller grids, eight threads
+give the best absolute time: $48.31$\,ms at $256^2$ ($2.43\times$) and
+$212.30$\,ms at $512^2$ ($2.38\times$). On $2048^2$, the best time is also
+at eight threads, $5836.54$\,ms, but the speedup is lower, $1.98\times$.
+On $1024^2$ the best configuration is two threads at $1489.34$\,ms; four
+and eight threads are slower, at $2039.81$\,ms and $1704.63$\,ms.
+
+The one-thread OpenMP case is consistently slightly slower than the
+serial baseline, by $5.9$\% at $256^2$, $6.0$\% at $512^2$, $1.3$\% at
+$1024^2$, and it is slightly faster at $2048^2$ (by $5.6$\%). The first
+three differences are the cost of entering the parallel region, executing
+the single construct, and paying two barriers per iteration. The
+$2048^2$ case is an exception that is more plausibly explained by
+run-to-run variation than by a genuine advantage of the OpenMP
+one-thread path, because the code executed is otherwise identical.
+
+\subsection{The $1024^2$ Anomaly}
+
+The $1024^2$ row is the clearest anomaly in the OpenMP data. Two threads
+complete the run in $1489.34$\,ms, four threads in $2039.81$\,ms, and
+eight threads in $1704.63$\,ms. The four-thread time is $37$\% slower
+than the two-thread time, even though the work per thread is halved and
+the threads are assigned to four physical cores. A naive model of
+barrier cost cannot explain a regression of this size, because the
+barrier count is the same and the per-barrier cost grows only slowly with
+thread count.
+
+The benchmark does not instrument hardware performance counters, so the
+cause cannot be established with certainty from the available data. Three
+candidate explanations are consistent with the measurements. The first is
+memory-bandwidth contention: at $1024^2$ each step streams roughly
+$17$\,MB of temperature and material data, which exceeds the shared
+last-level cache, so all threads compete for the same DRAM channels. The
+second is frequency and thermal behaviour: a four-thread run keeps more
+cores active than a two-thread run, and on a mobile processor the
+sustained all-core frequency is lower. The third is measurement
+variation: the reported value is the median of three runs on a machine
+that was not isolated, and the two benchmark suites produced serial
+baselines that differ by $1.9$\% on this grid.
+
+The result is reported as measured. It is not replaced by a fitted value,
+and the speedup column is not recomputed against a more favourable
+baseline. The appropriate conclusion is that the OpenMP implementation
+does not scale reliably at this grid size on this machine, not that the
+implementation is incorrect: all four thread counts produced the exact
+serial field.
+
+\subsection{The Eight-Thread Behaviour}
+
+On $256^2$, $512^2$, and $2048^2$ the eight-thread configuration is the
+fastest, but its efficiency is low: $30.44$\%, $29.70$\% and $24.74$\%.
+The processor has four physical cores and eight logical processors, so
+the last four threads share execution units with the first four. The
+modest additional gain from four to eight threads is therefore expected.
+At $2048^2$ the gain is only $4.1$\% ($6085.68$\,ms to $5836.54$\,ms),
+which indicates that the memory system, not the arithmetic units, is the
+limiting resource. The eight-thread configuration is still the best
+absolute time on that grid because the larger working set benefits from
+the additional outstanding memory requests that hyper-threading can
+sustain.
+
+\section{MPI Results}
+\label{sec:mpi-results}
+
+Table~\ref{tab:mpiresults} reports the twelve MPI configurations. Each
+row uses the serial median measured by the MPI harness on rank~0 during
+the same run. All twelve configurations passed with a maximum absolute
+error of $0.000\times10^{0}$\,\degC.
+
+\begin{table}[htbp]
+\centering
+\caption{MPI benchmark results (median of three timed runs after one
+warm-up; timing excludes scatter, gather, allocation, and I/O).}
+\label{tab:mpiresults}
+\small
+\begin{tabular}{@{}rrrrrrl@{}}
+\toprule
+\textbf{Grid} & \textbf{$P$} & \textbf{Serial (ms)} & \textbf{Median (ms)} & \textbf{$S(P)$} & \textbf{$E(P)$ (\%)} & \textbf{Status} \\
+\midrule
+$256^2$ & 1 & 129.7811 & 104.1776 & 1.2458 & 124.58 & PASS \\
+$256^2$ & 2 & 127.4209 & 54.9536 & 2.3187 & 115.93 & PASS \\
+$256^2$ & 4 & 127.6488 & 49.3580 & 2.5862 & 64.65 & PASS \\
+\midrule
+$512^2$ & 1 & 515.6400 & 391.0799 & 1.3185 & 131.85 & PASS \\
+$512^2$ & 2 & 518.2115 & 270.9631 & 1.9125 & 95.62 & PASS \\
+$512^2$ & 4 & 506.9641 & 170.3741 & 2.9756 & 74.39 & PASS \\
+\midrule
+$1024^2$ & 1 & 2222.4608 & 1723.5616 & 1.2895 & 128.95 & PASS \\
+$1024^2$ & 2 & 2074.8332 & 1143.0791 & 1.8151 & 90.76 & PASS \\
+$1024^2$ & 4 & 4412.9457 & 1366.5753 & 3.2292 & 80.73 & PASS \\
+\midrule
+$2048^2$ & 1 & 8645.9494 & 7140.9299 & 1.2108 & 121.08 & PASS \\
+$2048^2$ & 2 & 8523.0040 & 4625.1332 & 1.8428 & 92.14 & PASS \\
+$2048^2$ & 4 & 8624.2509 & 4653.8411 & 1.8531 & 46.33 & PASS \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Efficiency Above 100 Percent}
+
+Every one-process configuration reports a speedup above one, and every
+two-process configuration reports efficiency above 90\%, with $256^2$ and
+$512^2$ above 100\%. An efficiency above 100\% is often a sign of a
+measurement error, but in this case it has a structural explanation and a
+measured one.
+
+The structural explanation is that the MPI path is not the same code as
+the serial path at the instruction level. The serial solver resets the
+entire top and bottom boundary rows at the start of every step and
+computes each neighbour address with a row-major multiplication. The MPI
+solver does not rewrite the top and bottom global boundaries inside the
+loop, and it addresses neighbours with precomputed row offsets. At one
+process the MPI kernel therefore performs slightly less work per step,
+which makes it faster than the serial kernel. The measured ratio is
+consistent across grids: $1.21\times$ to $1.32\times$. This is a
+comparison of two implementations, not a parallel speedup, and the table
+labels it accordingly.
+
+The measured explanation is baseline variation. The serial median is
+computed from three runs before the MPI runs begin, and the MPI median is
+computed afterwards. On a laptop, the two sets of runs can see different
+thermal and frequency states. At $256^2$ the MPI harness serial median is
+$129.78$\,ms, while the OpenMP harness measured $117.64$\,ms for the same
+serial work; the difference is $10$\% and has nothing to do with
+parallelisation. Readers should therefore interpret the one-process rows
+as a kernel comparison, and the multi-process rows as the meaningful
+scaling measurements.
+
+\subsection{Scaling by Grid Size}
+
+The best MPI results are $49.36$\,ms at $256^2$ ($2.59\times$), $170.37$\,ms
+at $512^2$ ($2.98\times$), $1143.08$\,ms at $1024^2$ with two processes
+($1.82\times$), and $4625.13$\,ms at $2048^2$ with two processes
+($1.84\times$).
+
+At $256^2$ and $512^2$, four processes improve on two, and the $512^2$
+four-process result is the largest measured speedup in the project. At
+$1024^2$ and $2048^2$, two processes are competitive with or better than
+four. The $2048^2$ four-process time, $4653.84$\,ms, is essentially the
+same as the two-process time, $4625.13$\,ms: adding two more ranks
+produces no measurable gain. This is the expected behaviour when the
+per-rank subdomain becomes small relative to the halo perimeter and the
+memory system is already saturated. For four ranks on $2048^2$, each rank
+owns about 511 rows and exchanges two rows of 2048 doubles per step. The
+communication volume is small, but the ranks share the same DRAM
+bandwidth and the same last-level cache, so the additional processes do
+not increase the available memory throughput.
+
+\subsection{The $1024^2$ Four-Process Result}
+
+The $1024^2$ four-process row reports the largest nice-looking speedup in
+the MPI table, $3.2292\times$. It is also the least trustworthy row in
+the table. The serial baseline for that run is $4412.9457$\,ms, while the
+same harness measured $2222.4608$\,ms at one process and $2074.8332$\,ms
+at two processes on the same grid. A serial baseline that is twice the
+value measured minutes earlier cannot be explained by the MPI
+decomposition, because the serial simulation does not depend on the
+number of ranks. The most plausible explanation is a transient slowdown
+during the four-process run: the rank~0 serial baseline was interrupted
+or throttled, and the subsequent MPI runs were faster.
+
+The speedup is computed faithfully from the recorded baseline, so it
+appears as $3.23\times$ in the canonical JSON and in the dashboard. It
+should not be read as evidence that four processes scale three times
+better than the two-process result. The honest interpretation is that
+the absolute MPI time, $1366.58$\,ms, is slower than the two-process time
+of $1143.08$\,ms, so four processes were in fact slower on this grid.
+The project reports both the ratio and the absolute times so that the
+reader can see the discrepancy.
+
+\section{Cross-Model Comparison}
+\label{sec:crossmodel}
+
+Table~\ref{tab:crossmodel} places the absolute medians of the three
+execution models side by side. The OpenMP and MPI serial columns are the
+baselines measured by their respective harnesses and are not the same
+numbers. The table is therefore a comparison of achieved times, not of
+speedup ratios across harnesses.
+
+\begin{table}[htbp]
+\centering
+\caption{Absolute median times (ms) by execution model. OpenMP best is
+the fastest measured thread count; MPI columns are the measured process
+counts. The two serial columns come from different harnesses.}
+\label{tab:crossmodel}
+\small
+\begin{tabular}{@{}rrrrrrr@{}}
+\toprule
+\textbf{Grid} & \textbf{OMP serial} & \textbf{OMP best ($p$)} & \textbf{MPI serial} & \textbf{MPI 1P} & \textbf{MPI 2P} & \textbf{MPI 4P} \\
+\midrule
+$256^2$  & 117.6379 & 48.3130 (8)  & 129.7811 & 104.1776 & 54.9536  & 49.3580 \\
+$512^2$  & 504.5016 & 212.2970 (8) & 515.6400 & 391.0799 & 270.9631 & 170.3741 \\
+$1024^2$ & 2265.4894 & 1489.3381 (2) & 2222.4608 & 1723.5616 & 1143.0791 & 1366.5753 \\
+$2048^2$ & 11551.6782 & 5836.5392 (8) & 8645.9494 & 7140.9299 & 4625.1332 & 4653.8411 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+At $256^2$ the best OpenMP and MPI times are close, $48.31$\,ms and
+$49.36$\,ms. At $512^2$ MPI at four processes, $170.37$\,ms, is faster
+than the best OpenMP result, $212.30$\,ms, despite using half as many
+workers. At $1024^2$ MPI at two processes, $1143.08$\,ms, is faster than
+the best OpenMP result, $1489.34$\,ms. At $2048^2$ MPI at two processes,
+$4625.13$\,ms, is faster than the best OpenMP result, $5836.54$\,ms.
+
+These comparisons need careful interpretation. MPI uses separate
+processes with separate address spaces, so each rank has its own cache
+and its own memory allocation, and the operating system can schedule the
+processes across cores without the shared-memory contention that
+hyper-threaded OpenMP threads experience. MPI also avoids the OpenMP
+barrier per iteration, replacing it with a blocking exchange whose
+latency overlaps with the neighbour's work. On the other hand, MPI pays
+process startup, scatter, and gather costs, and its one-process path uses
+a different kernel. The absolute times show that, on this machine and at
+these grid sizes, the distributed-memory implementation is competitive
+with and often faster than the shared-memory implementation, but they do
+not isolate the cause. A controlled study with hardware counters and
+pinned threads and processes would be needed to attribute the difference.
+Figure~\ref{fig:openmplower} shows the comparison and validation panels
+of the OpenMP tab, and Figure~\ref{fig:mpilower} shows the three-way
+comparison panel of the MPI tab; both are rendered from the same
+benchmark files as the tables above.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{dashboard_openmp_lower.jpg}
+\caption{OpenMP tab lower panels: serial-versus-OpenMP comparison for
+$2048^2$ at four threads and the numerical validation summary. The
+validation panel reports zero maximum, mean, and RMS difference.}
+\label{fig:openmplower}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{dashboard_mpi_lower.jpg}
+\caption{MPI tab three-way comparison for $256^2$: serial baselines from
+both harnesses, the best OpenMP result, and the three MPI process counts,
+with speedup and efficiency computed against the stated baseline.}
+\label{fig:mpilower}
+\end{figure}
+
+\section{Discussion}
+
+\subsection{Why the Speedup Is Below Linear}
+
+The stencil has an arithmetic intensity of about $0.2$\,flop/byte
+(Equation~\ref{eq:intensity}). It therefore consumes memory bandwidth in
+proportion to the number of cells processed, and adding workers does not
+increase the bandwidth available to the program. On the $2048^2$ grid,
+one step reads and writes roughly $67$\,MB of temperature data, plus
+$4$\,MB of material identifiers, and the whole array is streamed from
+main memory because it exceeds the cache. At an effective bandwidth of a
+few gigabytes per second, the measured times of five to twelve seconds
+for 500 steps are of the expected order of magnitude. The parallel
+speedup is limited by this shared resource, not by the arithmetic.
+
+\subsection{Why the Two Models Differ}
+
+OpenMP threads share one address space and one cache hierarchy. They can
+read each other's data without copying, but they also compete for the
+same cache lines and the same memory controllers. MPI processes have
+private address spaces; each rank's working set is smaller, and the
+operating system can place processes on different cores with less
+cache-line interference. The halo exchange adds a per-step latency, but
+for a one-dimensional decomposition of a large square grid the exchanged
+volume is small. On this laptop, the benefit of private caches appears to
+outweigh the cost of message passing for grids of $512^2$ and above.
+
+\subsection{Why the Numbers Vary}
+
+The same serial configuration produced medians of $117.64$\,ms and
+$129.78$\,ms in the two harnesses at $256^2$, and $11551.68$\,ms and
+$8645.95$\,ms at $2048^2$. The first difference is about $10$\%; the
+second is about $34$\% and is too large to ignore. The MPI harness runs
+its serial baseline on rank~0 while other MPI processes exist, even
+though they are idle during the serial timing. It also runs the serial
+and MPI phases back to back, so the thermal state of the processor
+changes between them. The OpenMP harness runs the serial and parallel
+configurations in a single process with repeated allocation of fresh
+grids. These differences in process environment, allocation pattern, and
+thermal history are sufficient to explain variation of this magnitude.
+They are the reason the report presents absolute times alongside
+speedups and refrains from quoting a single ``speedup of the project''
+without its baseline.
+
+\subsection{What the Results Do Not Show}
+
+The measurements do not show the effect of a multi-node cluster, a GPU,
+or a NUMA-aware allocation. They do not show the effect of compiler
+vectorisation, because the build does not enable aggressive
+floating-point flags and the kernel was not written with explicit SIMD
+intrinsics. They do not show the effect of a two-dimensional domain
+decomposition, which would reduce the halo perimeter for large process
+counts. And they do not show whether the same ordering would hold on a
+desktop processor with a larger cache. These are directions for future
+work, not conclusions of this study.
+
+\section{Reproducibility}
+
+The canonical results are stored in
+\code{results/benchmarks/benchmark\_results.csv} and
+\code{results/benchmarks/mpi\_benchmarks.json}. The OpenMP file contains
+twenty rows and the MPI file contains twelve records with timestamps,
+minima, medians, averages, maxima, speedups, efficiencies, and error
+metrics. The simulation artifacts used by the dashboard are in
+\code{simulation\_data/}. Re-running \code{benchmark.exe} and the three
+\code{mpiexec -n \{1,2,4\} mpi\_sim.exe --benchmark} commands regenerates
+the tables and the JSON. Re-running \code{export\_frames.exe} regenerates
+the dashboard data. The numbers will not be identical to those reported
+here, because the machine state differs, but the methodology and the
+correctness gates are reproducible.
+
+\section{Summary}
+
+The measured results show genuine parallel gains and genuine limits. The
+best OpenMP speedup is $2.43\times$ on $256^2$. The best MPI scaling
+result supported by a consistent baseline is $2.98\times$ on $512^2$; the
+higher recorded $3.23\times$ value rests on an anomalous serial baseline
+and is discussed in Section~\ref{sec:mpi-results}. Larger grids do not
+scale proportionally,
+and several configurations regress; these outcomes are consistent with a
+memory-bound stencil on a four-core mobile processor. Every configuration
+reproduces the serial field exactly, so the performance comparison is not
+confounded by numerical differences. The next chapter describes the tests
+that establish this correctness in more detail.

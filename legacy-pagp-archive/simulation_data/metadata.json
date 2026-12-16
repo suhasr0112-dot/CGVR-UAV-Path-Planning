@@ -1,0 +1,24 @@
+{
+  "width": 256,
+  "height": 256,
+  "initial_temp_c": 27,
+  "ambient_temp_c": 27,
+  "iterations": 500,
+  "frame_interval": 25,
+  "frame_count": 21,
+  "seed": 42,
+  "alpha": 0.15,
+  "dt": 1,
+  "dx": 1,
+  "temperature_units": "Celsius",
+  "min_scale_c": 27,
+  "max_scale_c": 49,
+  "frame_iterations": [0, 25, 50, 75, 100, 125, 150, 175, 200, 225, 250, 275, 300, 325, 350, 375, 400, 425, 450, 475, 500],
+  "materials": {
+    "0": {"name": "Asphalt", "absorption_q": 0.22, "cooling_gamma": 0.01},
+    "1": {"name": "Rooftops", "absorption_q": 0.18, "cooling_gamma": 0.012},
+    "2": {"name": "Concrete", "absorption_q": 0.14, "cooling_gamma": 0.014},
+    "3": {"name": "Vegetation", "absorption_q": 0.04, "cooling_gamma": 0.025},
+    "4": {"name": "Water", "absorption_q": 0.02, "cooling_gamma": 0.04}
+  }
+}

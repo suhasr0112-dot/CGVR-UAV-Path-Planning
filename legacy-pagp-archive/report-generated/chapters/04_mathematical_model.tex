@@ -1,0 +1,485 @@
+% ============================================================
+% CHAPTER 4: MATHEMATICAL MODEL
+% ============================================================
+
+\chapter{Mathematical Model}
+\label{ch:model}
+
+This chapter develops the model that all three solvers implement. It
+defines the computational domain, derives the discrete update from a
+partial differential equation, states the stability condition, analyses
+the equilibrium behaviour of each material, works through a single-cell
+calculation, and closes with the computational complexity of the sweep.
+
+\section{Computational Domain}
+
+The domain is a rectangular grid of $H$ rows and $W$ columns. For the
+exported simulation $H=W=256$; benchmark runs use $512$, $1024$, and
+$2048$ as well. A cell at row $i$ and column $j$ has two state
+variables: a material identifier $m_{i,j}\in\{0,1,2,3,4\}$ and a
+temperature $T^{n}_{i,j}$ at time step $n$. Cells are stored in
+row-major order, so the linear index of $(i,j)$ is $iW+j$. This layout
+makes a row the natural unit of work: consecutive cells of a row occupy
+consecutive memory locations, and a block of rows is a contiguous slice
+of the array.
+
+The material map is fixed for the entire simulation. It is generated
+once from the seed by the layout procedure described in
+Section~\ref{sec:layout}, and it is distributed to MPI ranks once, before
+the first time step. The temperature field, by contrast, changes at
+every step and is held in two arrays, \code{current} and \code{next}.
+
+\subsection{Deterministic City Layout}
+\label{sec:layout}
+
+The layout procedure in \code{src/city\_layout.cpp} constructs the city in
+five stages:
+
+\begin{enumerate}
+    \item The whole grid is initialised to concrete, representing the
+    general urban fabric.
+    \item Rooftop blocks are placed inside a regular block grid. For each
+    city block, two to four rectangular rooftop patches are drawn at
+    seeded random offsets.
+    \item Roads are carved as asphalt strips along every block boundary,
+    horizontally and vertically. The road half-width scales with the grid
+    size, so the visual and thermal structure is preserved when the
+    resolution changes.
+    \item Two rectangular parks are placed at deterministic positions
+    with a small seeded jitter, and filled with vegetation.
+    \item An elliptical lake is placed with a vegetation shoreline buffer
+    and a water interior.
+\end{enumerate}
+
+Because every random draw comes from a single \code{std::mt19937}
+generator seeded by \code{cfg.seed}, the same seed always produces the
+same map. Test~4 of Chapter~\ref{ch:testing} verifies this property. The
+resulting composition for the default $256\times256$, seed-42 grid is
+given in Table~\ref{tab:composition}. It is deliberately heterogeneous:
+roads and rooftops occupy more than half of the cells, while vegetation
+and water together occupy about 12\%, which creates the spatial contrast
+that the heat island model is meant to expose.
+
+\begin{table}[htbp]
+\centering
+\caption{Material composition of the default $256\times256$ grid (seed 42).}
+\label{tab:composition}
+\small
+\begin{tabular}{@{}lrrr@{}}
+\toprule
+\textbf{Material} & \textbf{ID} & \textbf{Cells} & \textbf{Share} \\
+\midrule
+Asphalt    & 0 & 21{,}376 & 32.62\% \\
+Rooftops   & 1 & 15{,}185 & 23.17\% \\
+Concrete   & 2 & 21{,}287 & 32.48\% \\
+Vegetation & 3 &  4{,}524 &  6.90\% \\
+Water      & 4 &  3{,}164 &  4.83\% \\
+\midrule
+Total      &   & 65{,}536 & 100.00\% \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Figure~\ref{fig:materialmap} shows the resulting map. The regular road
+grid, the rooftop patches, the two parks, and the lake with its shoreline
+are all visible. The map is identical for every solver, because it is
+generated once from the seed and distributed to the MPI ranks without
+modification.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.78\textwidth]{city_materials_256.png}
+\caption{Material map of the default $256\times256$ grid (seed 42),
+generated from the exported \code{city\_materials\_256.csv}.}
+\label{fig:materialmap}
+\end{figure}
+
+\section{Material Properties and Equilibrium}
+
+Each material $m$ is described by an absorption rate $q_m$ and a cooling
+coefficient $\gamma_m$, both expressed per unit time step. The governing
+ordinary balance for an isolated cell, with no diffusion, is
+
+\begin{equation}
+\frac{dT}{dt} = q_m - \gamma_m\left(T - T_{\mathrm{amb}}\right).
+\label{eq:balance}
+\end{equation}
+
+Setting the derivative in Equation~\eqref{eq:balance} to zero gives the isolated equilibrium
+temperature
+
+\begin{equation}
+T_{\mathrm{eq},m} = T_{\mathrm{amb}} + \frac{q_m}{\gamma_m}.
+\label{eq:equilibrium}
+\end{equation}
+
+Table~\ref{tab:materials} lists the coefficients and the resulting
+equilibrium temperatures. The ordering is the intended physical
+ordering: asphalt is hottest, followed by rooftops, concrete, vegetation,
+and water. The values are illustrative and were chosen to reproduce this
+ordering with a stable time step; they are not field measurements.
+
+\begin{table}[htbp]
+\centering
+\caption{Illustrative material coefficients and isolated equilibrium
+temperatures for $T_{\mathrm{amb}}=27.0$\,\degC.}
+\label{tab:materials}
+\small
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Material} & \textbf{ID} & $q_m$ & $\gamma_m$ & $T_{\mathrm{eq},m}$ (\degC) \\
+\midrule
+Asphalt    & 0 & 0.220 & 0.010 & 49.0 \\
+Rooftops   & 1 & 0.180 & 0.012 & 42.0 \\
+Concrete   & 2 & 0.140 & 0.014 & 37.0 \\
+Vegetation & 3 & 0.040 & 0.025 & 28.6 \\
+Water      & 4 & 0.020 & 0.040 & 27.5 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Two observations follow. First, the equilibrium separation between
+asphalt and vegetation is $20.4$\,\degC, which is large enough to produce
+a clearly visible heat island without approaching physically implausible
+values. Second, because diffusion couples neighbouring cells, the
+equilibrium of a cell in a mixed neighbourhood lies between its own
+isolated equilibrium and the temperatures of its neighbours. The
+simulated field therefore shows smooth gradients around material
+boundaries rather than sharp jumps, as seen in
+Figure~\ref{fig:heatmap}.
+
+\section{Continuous Governing Equation}
+
+Combining diffusion, material heating, and Newtonian cooling gives the
+two-dimensional reaction--diffusion equation
+
+\begin{equation}
+\frac{\partial T}{\partial t}
+= \alpha \left( \frac{\partial^2 T}{\partial x^2}
++ \frac{\partial^2 T}{\partial y^2} \right)
++ q_m - \gamma_m \left(T - T_{\mathrm{amb}}\right),
+\label{eq:pde}
+\end{equation}
+
+where $\alpha$ is an effective thermal diffusion coefficient with units
+of area per time. The first term spreads heat, the second injects heat at
+a material-dependent rate, and the third removes heat in proportion to
+the excess over ambient. Equation~\eqref{eq:pde} is a linear
+parabolic equation with a source and a decay term; its discretisation
+and stability analysis follow standard finite-difference theory
+\cite{leveque2007}.
+
+\section{Discrete Update}
+
+\subsection{Space and Time Discretisation}
+
+The grid spacing is $\Delta x$ in both directions and the time step is
+$\Delta t$. The Laplacian is approximated by the five-point stencil
+
+\begin{equation}
+\nabla^2 T_{i,j} \approx
+\frac{T_{i-1,j} + T_{i+1,j} + T_{i,j-1} + T_{i,j+1} - 4T_{i,j}}{\Delta x^2}.
+\label{eq:laplacian}
+\end{equation}
+
+Figure~\ref{fig:stencil} illustrates the stencil: the new value of the
+centre cell depends on its old value and on the old values of its four
+orthogonal neighbours. Diagonal neighbours do not participate.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[scale=1.05, every node/.style={font=\small}]
+  \foreach \i in {0,1,2} {
+    \foreach \j in {0,1,2} {
+      \draw[gray!55] (\j,\i) rectangle ++(1,1);
+    }
+  }
+  \node at (1.5,1.5) {\textbf{$(i,j)$}};
+  \node at (1.5,2.5) {$(i-1,j)$};
+  \node at (1.5,0.5) {$(i+1,j)$};
+  \node at (0.5,1.5) {$(i,j-1)$};
+  \node at (2.5,1.5) {$(i,j+1)$};
+  \draw[-{Latex[length=2mm]}, thick] (1.5,1.28) -- (1.5,1.05);
+  \draw[-{Latex[length=2mm]}, thick] (1.5,1.72) -- (1.5,1.95);
+  \draw[-{Latex[length=2mm]}, thick] (1.28,1.5) -- (1.05,1.5);
+  \draw[-{Latex[length=2mm]}, thick] (1.72,1.5) -- (1.95,1.5);
+  \node[font=\scriptsize, align=center] at (1.5,-0.55) {stencil reads the old state;\\the write goes to the other buffer};
+\end{tikzpicture}
+\caption{Five-point stencil used by every solver. The update reads
+\code{current} and writes \code{next}; no cell is updated in place.}
+\label{fig:stencil}
+\end{figure}
+
+Substituting \eqref{eq:laplacian} into \eqref{eq:pde} and using an
+explicit forward Euler step in time gives the update implemented in
+\code{compute\_cell\_from\_values()}:
+
+\begin{equation}
+T^{n+1}_{i,j} =
+T^{n}_{i,j}
++ r\left(T^{n}_{i-1,j} + T^{n}_{i+1,j} + T^{n}_{i,j-1} + T^{n}_{i,j+1} - 4T^{n}_{i,j}\right)
++ \Delta t\, q_{m_{i,j}}
+- \Delta t\, \gamma_{m_{i,j}}\left(T^{n}_{i,j} - T_{\mathrm{amb}}\right),
+\label{eq:update}
+\end{equation}
+
+where the diffusion number is
+
+\begin{equation}
+r = \frac{\alpha \Delta t}{\Delta x^2}.
+\label{eq:r}
+\end{equation}
+
+With the project defaults $\alpha=0.15$, $\Delta t=1$, and
+$\Delta x=1$, the diffusion number of Equation~\eqref{eq:r} is
+$r=0.15$. The heating term is
+disabled when \code{enable\_heating} is false, which is used by the
+verification test that expects a uniform ambient field to remain
+unchanged.
+
+\subsection{Single-Cell Worked Example}
+
+Consider an asphalt cell ($q=0.22$, $\gamma=0.01$) at
+$T^{n}_{i,j}=40.0$\,\degC, with neighbours at $41.0$, $39.0$, $40.0$,
+and $39.5$\,\degC. The neighbour sum is $159.5$, so the bracket in
+\eqref{eq:update} is $159.5 - 160.0 = -0.5$. The three contributions
+are:
+
+\begin{align*}
+\text{diffusion} &= 0.15 \times (-0.5) = -0.075, \\
+\text{heating} &= 1.0 \times 0.22 = +0.220, \\
+\text{cooling} &= 1.0 \times 0.01 \times (40.0 - 27.0) = -0.130.
+\end{align*}
+
+The updated temperature is therefore
+
+\begin{equation*}
+T^{n+1}_{i,j} = 40.0 - 0.075 + 0.22 - 0.13 = 40.015\,^{\circ}\mathrm{C}.
+\end{equation*}
+
+The cell is slightly warmer than it was because the heating term exceeds
+the sum of diffusion and cooling. As the cell approaches its equilibrium,
+the cooling term grows and the net change tends to zero. This arithmetic
+is exactly what the shared kernel evaluates; there is no hidden
+normalisation or scaling elsewhere in the code.
+
+\section{Boundary and Initial Conditions}
+
+The outer boundary is held at the ambient temperature for all time:
+
+\begin{equation}
+T^{n}_{0,j} = T^{n}_{H-1,j} = T^{n}_{i,0} = T^{n}_{i,W-1} = T_{\mathrm{amb}},
+\qquad \forall n.
+\label{eq:boundary}
+\end{equation}
+
+The initial condition is a uniform ambient field,
+$T^{0}_{i,j}=T_{\mathrm{amb}}$ everywhere. Heat is therefore generated
+entirely by the material source term and redistributed by diffusion; the
+simulation does not start from an arbitrary hot spot. The fixed boundary
+of Equation~\eqref{eq:boundary} acts as an infinite reservoir that absorbs or supplies heat so that the
+interior cannot drift without limit. It also gives every solver an
+unambiguous correctness target: boundary cells must remain exactly at
+$27.0$\,\degC, which \code{validate\_grid()} checks on every run.
+
+\section{Stability Analysis}
+
+For the pure diffusion equation, von Neumann analysis of the explicit
+scheme gives the amplification factor for a Fourier mode with wave
+numbers $\kappa_x,\kappa_y$:
+
+\begin{equation}
+G = 1 - 4r\left(\sin^2\frac{\kappa_x \Delta x}{2} + \sin^2\frac{\kappa_y \Delta x}{2}\right).
+\end{equation}
+
+The worst case occurs when both sine terms reach one, giving
+$G = 1 - 8r$; stability requires $|G|\le 1$, hence $r\le 1/4$, or
+$4r\le 1$. The cooling term multiplies the existing temperature
+perturbation by $(1-\gamma_m\Delta t)$, so it adds a non-negative
+contribution to the decay. Combining the two requirements yields the
+condition checked by the implementation:
+
+\begin{equation}
+4r + \gamma_{\max}\Delta t \le 1.
+\label{eq:stability}
+\end{equation}
+
+With $r=0.15$ and $\gamma_{\max}=0.04$ (water), the left-hand side of
+Equation~\eqref{eq:stability} is $0.64$, leaving a comfortable margin. The margin matters because the
+material coefficients are illustrative: an experimental change to
+$\alpha$ or $\Delta t$ could violate the condition, and the run-time
+check in \code{is\_numerically\_stable()} prevents such a configuration
+from producing a divergent field. The same inequality is what makes the
+benchmark configurations comparable: every grid size uses the same
+$\alpha$, $\Delta t$, and $\Delta x$, so only the number of cells
+changes.
+
+\section{Consistency and Truncation Error}
+
+Taylor expansion of the discrete Laplacian gives
+$\nabla^2_h T = \nabla^2 T + O(\Delta x^2)$, while the forward Euler
+step gives $\partial_t T = (T^{n+1}-T^n)/\Delta t + O(\Delta t)$. The
+scheme is therefore first-order accurate in time and second-order
+accurate in space. For a teaching model this is adequate: the goal is a
+stable, interpretable field rather than a high-order solver. The
+practical consequence is that reducing $\Delta t$ improves temporal
+accuracy but increases the number of steps for a fixed simulated
+interval; reducing $\Delta x$ improves spatial accuracy but increases the
+cell count quadratically. Both changes interact with the stability
+condition, which is why the defaults are fixed for all benchmarks.
+
+\section{Computational Complexity and Arithmetic Intensity}
+
+For a grid of $H\times W$ cells and $K$ iterations, each sweep updates
+$(H-2)(W-2)$ interior cells. The serial time complexity is
+
+\begin{equation}
+T_{\mathrm{serial}} = O\left((H-2)(W-2)K\right) = O(N^2K)
+\label{eq:complexity}
+\end{equation}
+
+for a square grid of side $N$. Memory usage is two double-precision
+buffers plus one byte per cell for the material identifier:
+
+\begin{equation}
+M = 2 \times 8HW + HW = 17HW \ \text{bytes}.
+\label{eq:memory}
+\end{equation}
+
+Equation~\eqref{eq:memory} gives about $1.11$\,MB for $256\times256$ and
+about $71.3$\,MB for $2048\times2048$. The larger grids therefore exceed the processor's
+shared last-level cache and much of the traffic goes to main memory.
+
+The arithmetic intensity of a single update can be estimated from the
+data it touches. Reading five neighbour values and writing one value
+costs six double accesses, or 48 bytes, plus one byte for the material
+lookup. The arithmetic is roughly ten floating-point operations. The
+ratio is therefore about
+
+\begin{equation}
+A \approx \frac{10}{49} \approx 0.2 \ \text{flop/byte},
+\label{eq:intensity}
+\end{equation}
+
+which is far below the ratio at which modern processors become
+compute-bound. The stencil is memory-bound. This single fact explains
+most of the performance results in Chapter~\ref{ch:results}: adding
+threads increases the demand on the same memory system, so speedup
+saturates, and the saturation point depends on whether the working set
+fits in cache.
+
+\section{Parameter Sensitivity}
+
+The model has few parameters, so it is worth asking which of them
+actually controls the answer. Differentiating Equation~\eqref{eq:equilibrium}
+gives
+
+\begin{equation}
+\frac{\partial T_{\mathrm{eq},m}}{\partial q_m} = \frac{1}{\gamma_m},
+\qquad
+\frac{\partial T_{\mathrm{eq},m}}{\partial \gamma_m} = -\frac{q_m}{\gamma_m^2}.
+\label{eq:sensitivity}
+\end{equation}
+
+Equation~\eqref{eq:sensitivity} shows that, for asphalt, a unit increase in absorption raises the equilibrium by
+$100$\,\degC\ because $\gamma=0.01$ is small; for water the same increase
+raises it by only $25$\,\degC. Conversely, a unit increase in the cooling
+coefficient lowers the asphalt equilibrium by $2200$\,\degC\ and the water
+equilibrium by $12.5$\,\degC. The absolute sensitivities are therefore
+much larger for the hot, slowly cooling materials, which is why the
+asphalt coefficients dominate the appearance of the final field.
+
+Table~\ref{tab:sensitivity} makes the same point in relative terms: it
+shows the effect of a ten-percent change in one coefficient at a time.
+For asphalt, a ten-percent increase in $q$ raises the equilibrium from
+$49.0$ to $51.2$\,\degC, whereas a ten-percent increase in $\gamma$
+lowers it to $47.0$\,\degC. For water the corresponding changes are
+$\pm0.05$\,\degC. The illustrative coefficients are therefore not equally
+important: the simulation is sensitive to the road and roof parameters
+and almost insensitive to the water parameters, apart from the water's
+role as a cool neighbour in the diffusion term.
+
+\begin{table}[htbp]
+\centering
+\caption{Effect of a ten-percent change in one material coefficient on
+the isolated equilibrium temperature (\degC).}
+\label{tab:sensitivity}
+\small
+\begin{tabular}{@{}lrrrrr@{}}
+\toprule
+\textbf{Material} & \textbf{Base} & $q_m+10\%$ & $q_m-10\%$ & $\gamma_m+10\%$ & $\gamma_m-10\%$ \\
+\midrule
+Asphalt    & 49.00 & 51.20 & 46.80 & 47.00 & 51.44 \\
+Rooftops   & 42.00 & 43.50 & 40.50 & 40.64 & 43.67 \\
+Concrete   & 37.00 & 38.00 & 36.00 & 36.09 & 38.11 \\
+Vegetation & 28.60 & 28.76 & 28.44 & 28.45 & 28.78 \\
+Water      & 27.50 & 27.55 & 27.45 & 27.45 & 27.56 \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+The table also explains why the stability margin is comfortable. The
+stability condition constrains $r$ and $\gamma_{\max}\Delta t$, not the
+absorption rate, so a ten-percent change in $q$ cannot destabilise the
+scheme. A change in $\gamma$ is more dangerous: with
+$\gamma_{\max}=0.04$ the condition is $4(0.15)+0.04=0.64$, and the
+largest admissible diffusion number would be
+$(1-0.04)/4=0.24$, corresponding to a time step of $1.6$ for the default
+$\alpha$ and $\Delta x$. The measured runs use $0.15$, well inside the
+bound.
+
+\section{Diffusion Length and Interpretation}
+
+The diffusion term has a characteristic length scale over which a local
+perturbation is spread after $K$ steps,
+$L \approx \sqrt{\alpha K \Delta t}$. For the reported run this is
+$\sqrt{0.15 \times 500} \approx 8.7$ cells, about three percent of the
+$256$-cell domain width. The length scale is visible in the heatmap of
+Figure~\ref{fig:heatmap}: material boundaries are not sharp colour edges
+but gradients that spread over several cells, of the same order as the
+estimated diffusion length. The effect is also visible in the material
+statistics of Chapter~\ref{ch:results}: asphalt averages $41.7$\,\degC\
+rather than its isolated equilibrium of $49.0$\,\degC, because asphalt
+cells are interleaved with cooler surfaces and lose heat to them.
+
+The same estimate explains why the grid resolution matters. At
+$256\times256$ the diffusion length is nearly nine cells, so a single
+road occupies only a few cells and its peak temperature is strongly
+smoothed. At $2048\times2048$ a road is about eight times wider in cells
+while the physical diffusion length in cells remains the same, so the
+interior of a wide road can approach its isolated equilibrium. The
+benchmark does not export the $2048$ field, so this consequence is not
+measured here, but it follows directly from the discretisation and is
+the reason the layout procedure scales road width with grid size.
+
+\section{What the Model Does Not Represent}
+
+Because the model is used to make performance claims, it is important to
+separate the numerical properties that affect those claims from the
+physical ones that do not. The execution time depends on the number of
+cells, the number of steps, the stencil width, and the memory layout; it
+does not depend on the actual coefficient values, because every cell
+performs the same arithmetic regardless of its material. Changing the
+coefficients would change the colours in the dashboard but not a single
+benchmark timing. This separation is what allows the parallel comparison
+to be meaningful without a calibrated physical model.
+
+Conversely, the physical interpretation depends on the coefficients and
+on the neglected physics: there is no wind advection, no latent heat of
+vaporisation, no short-wave shadowing by buildings, no anthropogenic
+heat, and no vertical temperature gradient. These omissions are
+deliberate, and they are the reason the report describes the output as a
+surface temperature field of an illustrative model rather than a
+prediction for a real city.
+
+\section{Summary}
+
+The model is a linear reaction--diffusion equation discretised by an
+explicit five-point stencil. Its stability condition is
+$4r+\gamma_{\max}\Delta t\le1$, which the defaults satisfy with a margin
+of $0.36$. Each material has a well-defined isolated equilibrium, and the
+spatial coupling produces smooth transitions between materials. The
+computation is $O(N^2K)$ in time (Equation~\eqref{eq:complexity}) and
+$17HW$ bytes in memory (Equation~\eqref{eq:memory}), with low
+arithmetic intensity. The next chapter shows how this computation is
+mapped onto serial, shared-memory, and distributed-memory execution.

@@ -1,0 +1,337 @@
+% ============================================================
+% CHAPTER 3: SYSTEM ARCHITECTURE AND METHODOLOGY
+% ============================================================
+
+\chapter{System Architecture and Methodology}
+\label{ch:architecture}
+
+This chapter describes how the system is organised. It states the
+requirements that drove the design, records the hardware and software
+environment, presents the layered architecture and the end-to-end
+workflow, and explains how data moves from the solver to the dashboard.
+The intent is to show that the project is a single pipeline rather than a
+collection of unrelated programs: the same configuration produces the
+simulation, the benchmark tables, and the visualisation.
+
+\section{Requirement Analysis}
+
+\subsection{Functional Requirements}
+
+The functional requirements are listed in Table~\ref{tab:functional}.
+Each requirement is traceable to a module described later in this
+chapter.
+
+\begin{table}[htbp]
+\centering
+\caption{Functional requirements of the system.}
+\label{tab:functional}
+\small
+\begin{tabularx}{\textwidth}{@{}p{1.1cm}p{5.0cm}X@{}}
+\toprule
+\textbf{ID} & \textbf{Requirement} & \textbf{Realisation} \\
+\midrule
+FR1 & Generate a deterministic urban material layout from a seed. & \code{generate\_default\_city\_layout()} in \pth{src}{city\_layout.cpp}. \\
+FR2 & Simulate heat diffusion, material heating, and cooling for a configurable number of steps. & \code{run\_serial\_simulation()}, \code{run\_omp\_simulation()}, \code{run\_mpi\_simulation()}. \\
+FR3 & Produce identical numerical results under serial, OpenMP, and MPI execution. & Shared \code{compute\_cell\_from\_values()} kernel; equivalence checks in \code{compare\_omp.cpp} and \code{mpi\_benchmark.cpp}. \\
+FR4 & Reject configurations that violate the explicit-scheme stability condition. & \code{is\_numerically\_stable()} in \pth{include}{simulation\_config.hpp}. \\
+FR5 & Measure and record execution time, speedup, efficiency, and numerical error. & \code{benchmark.cpp} and \code{mpi\_benchmark.cpp}. \\
+FR6 & Export the final field, material map, metadata, and animation frames. & \code{csv\_export.cpp}, \code{export\_frames.cpp}. \\
+FR7 & Present the simulation in six visual modes with a timeline and inspection tools. & \pth{web/src}{main.js}, \code{cityBuilder.js}, \code{thermalMapper.js}. \\
+FR8 & Present measured OpenMP and MPI performance in the dashboard. & \pth{web/src}{performance.js}, \pth{web/src}{mpiPerformance.js}. \\
+FR9 & Allow the grid size, iteration count, and seed to be set at run time. & Command-line parsing in \code{main\_serial.cpp}, \code{compare\_omp.cpp}, \code{mpi\_benchmark.cpp}. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Non-Functional Requirements}
+
+Table~\ref{tab:nonfunctional} lists the non-functional requirements and
+the design response to each. They matter as much as the functional
+requirements because they determine whether a result can be trusted and
+reproduced.
+
+\begin{table}[htbp]
+\centering
+\caption{Non-functional requirements and how they are addressed.}
+\label{tab:nonfunctional}
+\small
+\begin{tabularx}{\textwidth}{@{}p{3.4cm}X@{}}
+\toprule
+\textbf{Requirement} & \textbf{Design response} \\
+\midrule
+Correctness & Exact equivalence with the serial baseline is enforced by a $10^{-12}$\,\degC maximum-error gate in every benchmark configuration. \\
+Reproducibility & Fixed default seed (42), deterministic layout generation, documented build and run commands, and versioned benchmark outputs. \\
+Portability & Standard C++17 plus OpenMP and MPI; no platform-specific numerics; MSVC and MS-MPI are used but the code is not tied to them. \\
+Maintainability & One shared update kernel; each execution model in its own source file; headers declare the public API. \\
+Performance & Persistent OpenMP thread team, static scheduling, contiguous MPI blocks, and timing that excludes initialisation and I/O. \\
+Usability & A single-page dashboard with tabbed views, a timeline, camera presets, and cell/building inspection. \\
+No hidden dependencies & The C++ core uses only the standard library, OpenMP, and MPI; the dashboard uses Three.js and Vite only. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Hardware and Software Environment}
+
+All measurements reported in this document were taken on the machine
+listed in Table~\ref{tab:environment}. The processor has four physical
+cores and eight logical processors through hyper-threading, which is
+important when interpreting the eight-thread OpenMP results: the last
+four threads share execution resources with the first four.
+
+\begin{table}[htbp]
+\centering
+\caption{Hardware and software environment used for development and benchmarking.}
+\label{tab:environment}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.0cm}X@{}}
+\toprule
+\textbf{Component} & \textbf{Specification} \\
+\midrule
+Processor & Intel Core i5-8265U, 4 physical cores, 8 logical processors \\
+Memory system & Shared L3 cache; single-socket mobile platform, no NUMA domains \\
+Operating system & Microsoft Windows (64-bit) \\
+C++ compiler & Microsoft Visual C++ (MSVC) with \code{/std:c++17} and \code{/O2} \\
+OpenMP & MSVC OpenMP runtime, enabled with \code{/openmp} \\
+MPI & Microsoft MPI (MS-MPI), launched with \code{mpiexec} \\
+Build automation & \code{build.bat} and \code{build\_mpi.bat} \\
+Dashboard & Node.js, Vite 6, Three.js 0.170, modern browser \\
+Data formats & CSV for grids and frames, JSON for metadata and MPI records \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The compiler flags are deliberately conservative: \code{/O2} enables
+optimisation without aggressive floating-point reordering, so the serial
+and parallel kernels evaluate the same expression in the same order.
+This is what allows the equivalence checks to demand a maximum absolute
+difference of zero rather than a loose tolerance.
+
+\section{Overall System Architecture}
+
+The system has five layers, shown in Figure~\ref{fig:architecture}:
+configuration, model construction, execution, validation and export, and
+visualisation. The three execution paths share everything above and
+below them. They differ only in how the row sweep is scheduled and, for
+MPI, in how the grid is partitioned.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=0.45cm]
+  \node[wideblock] (cfg) {\textbf{Configuration}\\ grid size $N$, steps $K$, seed, $\alpha$, $\Delta t$, $T_{\mathrm{amb}}$};
+  \node[wideblock, below=of cfg] (grid) {\textbf{Model construction}\\ deterministic material map + double-buffered temperature arrays};
+  \node[procblock, below=1.05cm of grid, xshift=-5.0cm] (ser) {\textbf{Serial}\\ {\footnotesize\code{serial\_solver.cpp}}};
+  \node[procblock, below=1.05cm of grid] (omp) {\textbf{OpenMP}\\ {\footnotesize\code{omp\_solver.cpp}}};
+  \node[procblock, below=1.05cm of grid, xshift=5.0cm] (mpi) {\textbf{MPI}\\ {\footnotesize\code{mpi\_solver.cpp}}};
+  \node[datablock, below=1.05cm of omp] (export) {\textbf{Validation and export}\\ CSV grids, frame series, JSON metadata, benchmark records};
+  \node[block, below=0.75cm of export] (dash) {\textbf{Three.js dashboard}\\ six visual modes, analytics, performance tabs};
+
+  \coordinate (split) at ($(grid.south)+(0,-0.34)$);
+  \draw[flow] (cfg) -- (grid);
+  \draw[flow] (grid.south) -- (split);
+  \draw[flow] (split) -| (ser.north);
+  \draw[flow] (split) -- (omp.north);
+  \draw[flow] (split) -| (mpi.north);
+
+  \coordinate (merge) at ($(export.north)+(0,0.34)$);
+  \draw[flow] (ser.south) |- (merge);
+  \draw[flow] (omp.south) -- (merge);
+  \draw[flow] (mpi.south) |- (merge);
+  \draw[flow] (merge) -- (export.north);
+  \draw[flow] (export) -- (dash);
+
+  \node[font=\scriptsize, right=0.1cm of ser.east, align=left] {baseline};
+  \node[font=\scriptsize, left=0.1cm of mpi.west, align=right] {distributed};
+\end{tikzpicture}
+\caption{Layered system architecture. The three execution paths share the
+configuration, model construction, validation, export, and visualisation
+layers; only the sweep scheduling and data distribution differ.}
+\label{fig:architecture}
+\end{figure}
+
+The layering has two practical consequences. First, a numerical change
+cannot affect only one solver: the update arithmetic lives in the shared
+header \pth{include}{heat\_solver.hpp}, so all three implementations
+change together. Second, the dashboard cannot drift away from the
+solver, because it has no access to the solver at all; it reads only the
+exported artifacts. If the export is stale, the dashboard is stale in a
+way that is visible in the metadata, not hidden inside a duplicated
+JavaScript physics model.
+
+\section{Module Decomposition}
+
+Table~\ref{tab:modules} lists the principal files and their
+responsibilities. The table is also a map for a reader who wants to
+navigate the repository.
+
+\begin{table}[htbp]
+\centering
+\caption{Principal source files and their responsibilities.}
+\label{tab:modules}
+\small
+\begin{tabularx}{\textwidth}{@{}p{4.6cm}X@{}}
+\toprule
+\textbf{File} & \textbf{Responsibility} \\
+\midrule
+\pth{include}{simulation\_config.hpp} & Material table, default coefficients, ambient temperature, diffusion constants, stability test, maximum equilibrium temperature. \\
+\pth{include}{city\_grid.hpp} & \code{CityGrid} structure: dimensions, material vector, and two temperature buffers; declares initialisation functions. \\
+\pth{include}{heat\_solver.hpp} & Shared cell-update kernel, declarations of the serial and OpenMP solvers, validation statistics, and CSV/JSON export functions. \\
+\pth{include}{mpi\_solver.hpp} & Declaration and documented contract of the MPI solver. \\
+\pth{src}{city\_layout.cpp} & Deterministic construction of roads, rooftop blocks, parks, lake, and shoreline. \\
+\pth{src}{serial\_solver.cpp} & Serial time-stepping loop with double buffering. \\
+\pth{src}{omp\_solver.cpp} & OpenMP solver with one persistent parallel region and static row scheduling. \\
+\pth{src}{mpi\_solver.cpp} & Row-wise domain decomposition, halo exchange, scatter and gather. \\
+\pth{src}{validation.cpp} & Min/max/mean statistics, finiteness, bounds, and boundary-preservation checks. \\
+\pth{src}{csv\_export.cpp} & Temperature and material grid export. \\
+\pth{src}{export\_frames.cpp} & Frame series and dashboard metadata export. \\
+\pth{src}{main\_serial.cpp} & Serial command-line driver with optional export. \\
+\pth{src}{compare\_omp.cpp} & Serial-versus-OpenMP equivalence and timing driver. \\
+\pth{src}{benchmark.cpp} & OpenMP benchmark suite producing \code{benchmark\_results.csv}. \\
+\pth{src}{mpi\_benchmark.cpp} & MPI correctness and benchmark driver producing \code{mpi\_benchmarks.json}. \\
+\pth{src}{tests\_serial.cpp} & Four serial correctness tests. \\
+\pth{web/src}{main.js} & Scene setup, animation loop, modes, selection, timeline, and tab wiring. \\
+\pth{web/src}{cityBuilder.js} & Building footprint extraction, 3D geometry, and material colouring. \\
+\pth{web/src}{thermalMapper.js} & Temperature colour scale and thermal texture generation. \\
+\pth{web/src}{analytics.js} & Thermal analytics charts and per-material statistics. \\
+\pth{web/src}{performance.js} & OpenMP performance tab and benchmark table. \\
+\pth{web/src}{mpiPerformance.js} & MPI performance tab and three-way comparison. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{End-to-End Workflow}
+
+Figure~\ref{fig:workflow} shows the operational workflow. A user selects
+a configuration, either through the defaults compiled into the
+executables or through command-line options. The configuration is
+validated, including the stability condition of
+Chapter~\ref{ch:model}. The layout is generated once, outside the timed
+region, and copied for each timed repetition so that every run starts
+from the same initial state. The selected solver advances the grid for
+$K$ steps. The result is validated against numerical invariants and, for
+parallel runs, against the serial reference. Finally, the result is
+either exported for visualisation or recorded in a benchmark table.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=0.34cm, every node/.style={font=\small}]
+  \node[wideblock] (start) {Start: read defaults and command-line options};
+  \node[wideblock, below=of start] (validate) {Validate size, iteration count, and stability condition};
+  \node[wideblock, below=of validate] (init) {Generate deterministic layout; allocate double buffers};
+  \node[procblock, below=of init] (solve) {Run serial / OpenMP / MPI solver for $K$ steps};
+  \node[wideblock, below=of solve] (check) {Validate finiteness, bounds, boundary, and serial equivalence};
+  \node[wideblock, below=of check] (decide) {Correct?};
+  \node[datablock, below=1.0cm of decide, xshift=-4.2cm] (export) {Export CSV, frames, JSON, and benchmark rows};
+  \node[datablock, below=1.0cm of decide, xshift=4.2cm] (fail) {Report failure and non-zero exit code};
+  \node[block, below=0.8cm of export] (dash) {Dashboard renders the exported data};
+
+  \draw[flow] (start) -- (validate);
+  \draw[flow] (validate) -- (init);
+  \draw[flow] (init) -- (solve);
+  \draw[flow] (solve) -- (check);
+  \draw[flow] (check) -- (decide);
+  \draw[flow] (decide.south) -| node[above, pos=0.25, font=\scriptsize] {yes} (export.north);
+  \draw[flow] (decide.south) -| node[above, pos=0.25, font=\scriptsize] {no} (fail.north);
+  \draw[flow] (export) -- (dash);
+  \draw[dashflow] (validate.west) -- ++(-0.8,0) |- node[pos=0.25, above, font=\scriptsize] {unstable: exit} ++(0,-6.4) -| (fail.south);
+\end{tikzpicture}
+\caption{End-to-end workflow. Timing excludes layout generation,
+allocation, validation, and I/O; only the solver call is measured.}
+\label{fig:workflow}
+\end{figure}
+
+The workflow makes an important methodological choice explicit: the
+configuration and data are prepared before timing begins. A benchmark
+that includes file parsing, allocation, or the first-touch page faults of
+a large array would attribute setup cost to the solver and would distort
+the comparison between grid sizes. The benchmark harness therefore
+constructs a base grid once, copies it for each repetition, and times
+only the solver call.
+
+\section{Data Flow and Artifact Design}
+
+The dashboard consumes three kinds of artifact, summarised in
+Table~\ref{tab:artifacts} and illustrated in
+Figure~\ref{fig:dataflow}. Grid data is stored as plain CSV so that it
+can be inspected with any spreadsheet or numerical tool. Metadata is
+stored as JSON so that units, frame indices, and the material table are
+self-describing. Benchmark records are stored as CSV for the OpenMP
+suite and as JSON for the MPI suite, matching the output of the two
+measurement programs.
+
+\begin{table}[htbp]
+\centering
+\caption{Exported artifacts and their consumers.}
+\label{tab:artifacts}
+\small
+\begin{tabularx}{\textwidth}{@{}p{5.2cm}p{2.0cm}X@{}}
+\toprule
+\textbf{Artifact} & \textbf{Format} & \textbf{Content and consumer} \\
+\midrule
+\code{serial\_temp\_256.csv}\newline \code{omp\_temp\_256.csv} & CSV & Final temperature grids for equivalence plots and heatmaps. \\
+\code{city\_materials\_256.csv} & CSV & Material identifiers, one integer per cell; used for the material map. \\
+\code{frames/frame\_NNNN.csv} & CSV & Temperature field every 25 iterations, 21 frames total; drives the timeline. \\
+\code{simulation\_data/}\newline\code{metadata.json} & JSON & Dimensions, temperatures, iteration mapping, material table; read by the dashboard at start-up. \\
+\code{results/benchmarks/}\newline\code{benchmark\_results.csv} & CSV & Serial and OpenMP medians, minima, averages, speedup, efficiency, errors; OpenMP tab. \\
+\code{results/benchmarks/}\newline\code{mpi\_benchmarks.json} & JSON & MPI records including process count, serial baseline, median, speedup, efficiency, error; MPI tab. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[node distance=0.6cm and 1.0cm]
+  \node[procblock] (solver) {\textbf{C++ solver}\\ exported once per scenario};
+  \node[datablock, right=1.4cm of solver] (frames) {\textbf{simulation\_data/}\\ metadata + materials + 21 frames};
+  \node[datablock, below=0.7cm of frames] (bench) {\textbf{results/benchmarks/}\\ OpenMP CSV, MPI JSON};
+  \node[procblock, right=1.4cm of frames] (vite) {\textbf{Vite server}\\ static-data middleware};
+  \node[block, below=0.7cm of vite] (ui) {\textbf{Dashboard modules}\\ scene, mapper, analytics, performance};
+  \node[block, right=1.2cm of ui] (canvas) {\textbf{Canvas output}\\ six modes, charts, tables};
+
+  \draw[flow] (solver) -- node[above, font=\scriptsize] {CSV/JSON} (frames);
+  \draw[dashflow] (solver.south) |- node[pos=0.25, below, font=\scriptsize] {timing} (bench.west);
+  \draw[flow] (frames) -- (vite);
+  \draw[flow] (bench) -- (vite);
+  \draw[flow] (vite) -- (ui);
+  \draw[flow] (ui) -- (canvas);
+\end{tikzpicture}
+\caption{Data flow from the C++ solver to the dashboard. The browser
+never executes the solver; all displayed values originate in exported
+files.}
+\label{fig:dataflow}
+\end{figure}
+
+\section{Design Methodology}
+
+Three principles guided the implementation.
+
+\paragraph{One kernel, three harnesses.} The arithmetic of a cell update
+is written once, in \code{compute\_cell\_from\_values()}. The serial loop
+calls it directly; the OpenMP loop calls it inside a parallel region; the
+MPI loop calls it on a local buffer with halo rows. Because the
+expression and the order of floating-point operations are identical in
+all three cases, equivalence is expected by construction and is
+confirmed empirically. This is a stronger position than parallelising
+three separately written kernels and hoping that their results agree.
+
+\paragraph{Double buffering everywhere.} Every solver reads from
+\code{current} and writes to \code{next}, then swaps the two vectors.
+No cell is ever updated in place. In the serial and OpenMP cases this
+removes read-after-write hazards within a sweep. In the MPI case it
+also means that halo rows can be filled from the previous state without
+disturbing cells that other ranks are still reading.
+
+\paragraph{Measure only the computation.} Initialisation, allocation,
+validation, and file output are excluded from the timed region and
+reported separately where relevant. This keeps the speedup numbers about
+the parallel strategy rather than about the cost of generating a city
+layout.
+
+\section{Summary}
+
+The architecture separates concerns that change for different reasons:
+the physical model, the execution model, the measurement harness, and the
+presentation layer. The three solvers share a single kernel and a single
+validation path, so a correctness result applies to all of them. The
+dashboard is a pure consumer of exported artifacts, so the visual result
+is traceable to a specific simulation run. The next chapter develops the
+mathematical model that the shared kernel implements.

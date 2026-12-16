@@ -1,0 +1,583 @@
+% ============================================================
+% CHAPTER 5: PARALLEL PROCESSING IMPLEMENTATION
+% ============================================================
+
+\chapter{Parallel Processing Implementation}
+\label{ch:parallel}
+
+This chapter describes the three implementations in detail. It begins
+with the shared computational kernel, then presents the serial baseline,
+the OpenMP solver, and the MPI solver. Each presentation states the
+decomposition, the synchronisation, the memory behaviour, and the
+correctness argument. The chapter closes with a structural comparison and
+a cost model that prepares the measured results of
+Chapter~\ref{ch:results}.
+
+\section{Design Overview}
+
+All three implementations execute the same mathematical update
+(Equation~\ref{eq:update}). They differ in three decisions: who owns the
+data, how the row loop is divided, and how the buffers are synchronised
+between iterations. Table~\ref{tab:implcompare} previews the comparison
+that is developed through the chapter.
+
+\begin{table}[htbp]
+\centering
+\caption{Structural comparison of the three implementations.}
+\label{tab:implcompare}
+\small
+\begin{tabularx}{\textwidth}{@{}p{3.1cm}XXX@{}}
+\toprule
+\textbf{Aspect} & \textbf{Serial} & \textbf{OpenMP} & \textbf{MPI} \\
+\midrule
+Programming model & Single thread & Shared memory, fork--join & Distributed memory, message passing \\
+Data ownership & One process owns everything & All threads share the arrays & Each rank owns a row block plus halos \\
+Unit of work & Full row sweep & Contiguous row block per thread & Contiguous row block per rank \\
+Communication & None & None; shared cache and memory & Two halo rows exchanged per step \\
+Synchronisation & None & Implicit barriers per step & Blocking \code{MPI\_Sendrecv} per step \\
+Extra memory & Two full buffers & Two full buffers & Two local buffers plus halos per rank \\
+Result assembly & Direct & Direct & \code{MPI\_Gatherv} to rank 0 \\
+Determinism & IEEE double arithmetic & Identical per-cell order & Identical per-cell order \\
+Main limit & Single core & Memory bandwidth, barrier cost & Communication, startup, partitioned cache \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{The Shared Computational Kernel}
+
+The arithmetic of a single update is defined once, in the header
+\code{include/heat\_solver.hpp}. Listing~\ref{lst:kernel} reproduces the
+function. It takes the five temperatures as scalar arguments rather than
+a grid reference so that the serial, OpenMP, and MPI solvers can call it
+with values obtained from their own storage layouts.
+
+\begin{lstlisting}[caption={Shared cell-update kernel in \code{include/heat\_solver.hpp}.},label={lst:kernel}]
+inline double compute_cell_from_values(double t_center,
+                                       double t_up,
+                                       double t_down,
+                                       double t_left,
+                                       double t_right,
+                                       MaterialType material,
+                                       const SimulationConfig& cfg) {
+    const auto mat_index = static_cast<std::size_t>(material);
+    const MaterialProperties& props = kDefaultMaterials[mat_index];
+
+    const double r = cfg.alpha * cfg.dt / (cfg.dx * cfg.dx);
+    const double diffusion = r * (t_up + t_down + t_left + t_right
+                                  - 4.0 * t_center);
+    const double heating = cfg.enable_heating
+                         ? (cfg.dt * props.absorption_q) : 0.0;
+    const double cooling = cfg.dt * props.cooling_gamma
+                         * (t_center - cfg.ambient_temp);
+    return t_center + diffusion + heating - cooling;
+}
+\end{lstlisting}
+
+The function is \code{inline} and has no side effects. It reads the
+material table and the configuration, but it never writes to them. This
+purity is what makes the equivalence argument simple: if two
+implementations supply the same seven arguments, they obtain the same
+double-precision result, because the expression tree and the order of
+operations are fixed by the source. No compiler flag used in the build
+enables fast-math reassociation, so the compiler does not reorder the
+additions differently in different translation units.
+
+The serial solver accesses the grid through
+\code{compute\_next\_cell()}, which gathers the five values using
+\code{grid.index(row, col)} and calls the scalar kernel. The OpenMP
+solver calls the same function. The MPI solver cannot use
+\code{compute\_next\_cell()} directly because its local buffer has a
+different indexing origin, so it calls \code{compute\_cell\_from\_values()}
+with values read from its local row offsets. The arithmetic is identical;
+only the address calculation differs.
+
+\section{Serial Baseline}
+
+The serial solver in \code{src/serial\_solver.cpp} is the reference
+implementation. For each of the $K$ time steps it performs three actions:
+reset the outer boundary of the write buffer to ambient, update every
+interior cell from the read buffer, and swap the two buffers.
+
+\begin{lstlisting}[caption={Core of the serial solver in \code{src/serial\_solver.cpp}.},label={lst:serial}]
+for (int step = 0; step < cfg.iterations; ++step) {
+    for (int col = 0; col < W; ++col) {
+        grid.next[grid.index(0, col)] = cfg.ambient_temp;
+        grid.next[grid.index(H - 1, col)] = cfg.ambient_temp;
+    }
+    for (int row = 1; row < H - 1; ++row) {
+        grid.next[grid.index(row, 0)] = cfg.ambient_temp;
+        grid.next[grid.index(row, W - 1)] = cfg.ambient_temp;
+    }
+
+    for (int row = 1; row < H - 1; ++row) {
+        for (int col = 1; col < W - 1; ++col) {
+            grid.next[grid.index(row, col)] =
+                compute_next_cell(grid, cfg, row, col);
+        }
+    }
+
+    std::swap(grid.current, grid.next);
+}
+\end{lstlisting}
+
+\subsection{Why Double Buffering Is Necessary}
+
+Suppose the update wrote directly into \code{current}. The cell at
+$(i,j)$ would read its left neighbour $(i,j-1)$ after that neighbour had
+already been updated in the same sweep. The result would depend on the
+order of traversal, which is the discrete equivalent of a data race even
+in a single thread. Double buffering removes the dependency: every read
+observes the state at the beginning of the step, and every write goes to
+the other buffer. The sweep is then a pure function of the previous
+state, and any traversal order, serial or parallel, produces the same
+field. The swap itself is an $O(1)$ vector swap, not a copy.
+
+\subsection{Boundary Handling}
+
+The boundary is reset at the start of every step rather than only once at
+initialisation. This is redundant for a correct implementation, because
+interior updates never write boundary cells, but it is defensive: an
+out-of-range write, a wrong loop bound, or a future change to the stencil
+cannot silently corrupt the boundary condition. The cost is $2H+2W-4$
+writes per step, which is negligible compared with the $HW$ interior
+updates but is measurable at small grid sizes. This small asymmetry is
+one reason the MPI kernel, which does not repeat the top and bottom
+boundary writes, is slightly faster than the serial kernel at one
+process, as discussed in Section~\ref{sec:mpi-results}.
+
+\section{OpenMP Implementation}
+\label{sec:omp}
+
+\subsection{Parallel Region Placement}
+
+The OpenMP solver in \code{src/omp\_solver.cpp} places a single parallel
+region outside the time-step loop:
+
+\begin{lstlisting}[caption={Persistent parallel region and row work sharing in \code{src/omp\_solver.cpp}.},label={lst:omp}]
+#pragma omp parallel num_threads(threads)
+{
+    for (int step = 0; step < cfg.iterations; ++step) {
+        #pragma omp for schedule(static)
+        for (int row = 1; row < H - 1; ++row) {
+            for (int col = 1; col < W - 1; ++col) {
+                grid.next[grid.index(row, col)] =
+                    compute_next_cell(grid, cfg, row, col);
+            }
+        }
+
+        #pragma omp single
+        {
+            std::swap(grid.current, grid.next);
+            preserve_boundary(grid.next, W, H, cfg.ambient_temp);
+        }
+    }
+}
+\end{lstlisting}
+
+If the region were placed inside the loop, the runtime would create and
+destroy a thread team $K$ times. For $K=500$ that is 500 fork--join
+cycles per run. Moving the region outside reduces this to one creation
+and one destruction per simulation, and the work-sharing construct then
+costs only a barrier per iteration. Figure~\ref{fig:forkjoin} shows the
+resulting timeline.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, every node/.style={font=\scriptsize}]
+  \draw[->, thick] (0,0) -- (12.6,0) node[right, font=\scriptsize] {time};
+  \node[draw, rounded corners=2pt, fill=gray!12, minimum width=1.4cm, minimum height=1.1cm] at (0.7,1.1) {init};
+  \draw[thick, rounded corners=6pt] (1.55,0.35) rectangle (10.7,1.85);
+  \node[anchor=north west, font=\scriptsize] at (1.65,1.95) {one persistent OpenMP parallel region};
+
+  \foreach \x/\l in {2.2/{step $n$}, 4.5/{step $n{+}1$}, 6.8/{$\cdots$}, 9.1/{step $n{+}K{-}1$}} {
+    \draw[fill=blue!18, draw=blue!55] (\x,0.55) rectangle ++(1.7,1.1);
+    \node at (\x+0.85,1.1) {\l};
+  }
+  \foreach \x in {2.0,4.3,6.6,8.9,10.5} {
+    \draw[black!60] (\x,0.32) -- (\x,0.18);
+    \node[below, font=\tiny] at (\x,0.12) {barrier};
+  }
+  \node[draw, rounded corners=2pt, fill=orange!15, minimum width=3.1cm, minimum height=1.0cm] at (11.75,1.1) {finalise};
+  \node[below, font=\tiny, align=center] at (6.1,-0.2) {row block per thread; buffer swap in \code{omp single}};
+\end{tikzpicture}
+\caption{OpenMP timeline. The thread team is created once; each
+iteration consists of a static row sweep, an implicit barrier, a
+single-threaded swap, and a second implicit barrier.}
+\label{fig:forkjoin}
+\end{figure}
+
+\subsection{Work Division and Scheduling}
+
+The parallel loop iterates over rows, not cells. Each thread receives a
+contiguous block of rows determined by \code{schedule(static)}. Static
+scheduling is appropriate because every row contains the same number of
+interior cells, so the work is perfectly uniform. Dynamic or guided
+scheduling would add bookkeeping for no benefit and would break the
+correspondence between a thread's block and a contiguous memory region.
+
+Dividing by rows rather than by cells also avoids false sharing.
+Adjacent threads write to different rows, and a row of a
+$2048\times2048$ grid is 16\,KB of doubles, far larger than a cache
+line. Two threads therefore never write to the same cache line at a
+block boundary.
+
+\subsection{Synchronisation and Correctness}
+
+Three properties make the parallel sweep safe:
+
+\begin{enumerate}
+    \item \textbf{Disjoint writes.} Each thread writes only the rows in
+    its block of \code{grid.next}. No two threads write the same element.
+    \item \textbf{Read-only inputs.} All reads come from \code{grid.current},
+    which no thread modifies during the sweep. A thread may read a row
+    that belongs to another thread's block; this is safe because the row
+    is not being written.
+    \item \textbf{Barriers around the swap.} The implicit barrier at the
+    end of \code{omp for} ensures that every thread has finished writing
+    \code{grid.next} before the swap begins. The implicit barrier at the
+    end of \code{omp single} ensures that every thread sees the swapped
+    buffers before the next sweep begins.
+\end{enumerate}
+
+The swap is executed by exactly one thread because of \code{omp single}.
+If every thread swapped the vectors, the result would be undefined: the
+swap modifies the vector objects themselves, not just their elements.
+The single construct has an implicit barrier at its end, so no explicit
+\code{barrier} directive is required.
+
+Because each cell is computed from the same inputs with the same
+expression as in the serial solver, the OpenMP result must be bitwise
+identical, not merely close. The measured maximum absolute difference is
+zero for every tested thread count, which confirms the argument
+empirically.
+
+\subsection{Overheads}
+
+Three overheads remain. The one-thread case pays for entering and leaving
+the parallel region and for the single construct, which is why it is
+slightly slower than the plain serial loop. Every iteration pays for two
+barriers, whose cost grows with thread count. And every thread shares the
+memory bus and the last-level cache, so beyond the number of physical
+cores the threads compete for the same resources. The first overhead is
+visible in the $256\times256$ one-thread measurement; the other two are
+visible in the eight-thread measurements.
+
+\section{MPI Implementation}
+\label{sec:mpi}
+
+\subsection{Domain Decomposition}
+
+The MPI solver in \code{src/mpi\_solver.cpp} decomposes the interior rows
+of the grid across ranks. The global rows $0$ and $H-1$ are fixed
+boundaries and are never distributed. The remaining $H-2$ rows are split
+as evenly as possible:
+
+\begin{equation}
+n_p = \left\lfloor \frac{H-2}{P} \right\rfloor + \left(1 \text{ if } p < (H-2)\bmod P \text{ else } 0\right),
+\label{eq:mpidist}
+\end{equation}
+
+where $P$ is the number of ranks and $n_p$ is the number of interior rows
+owned by rank $p$. As Equation~\eqref{eq:mpidist} states, the first
+$(H-2)\bmod P$ ranks receive one extra row,
+so the imbalance is at most one row. If $P > H-2$, some ranks own no rows;
+they still participate in the collective operations with zero counts and
+use \code{MPI\_PROC\_NULL} as their neighbour.
+
+Each rank allocates a local buffer with $n_p+2$ rows: the owned rows plus
+one halo row above and one below. Local row $0$ is the upper halo, local
+rows $1\ldots n_p$ are owned, and local row $n_p+1$ is the lower halo.
+Figure~\ref{fig:mpidecomp} illustrates the layout for three ranks.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=0.95cm, y=0.95cm, every node/.style={font=\scriptsize}]
+  % rank 0
+  \fill[blue!10] (0,4.6) rectangle (6,7.0);
+  \draw (0,4.6) rectangle (6,7.0);
+  \node at (3,5.8) {\textbf{Rank 0} owns $n_0$ interior rows};
+  \fill[orange!35] (0,7.0) rectangle (6,7.28);
+  \draw (0,7.0) rectangle (6,7.28);
+  \node[anchor=west] at (6.1,7.14) {global row 0: fixed ambient};
+  \fill[orange!18] (0,4.32) rectangle (6,4.6);
+  \draw (0,4.32) rectangle (6,4.6);
+  \node[anchor=west] at (6.1,4.46) {lower halo from rank 1};
+
+  % rank 1
+  \fill[blue!10] (0,2.0) rectangle (6,4.32);
+  \draw (0,2.0) rectangle (6,4.32);
+  \node at (3,3.15) {\textbf{Rank 1} owns $n_1$ interior rows};
+  \fill[orange!18] (0,4.32) rectangle (6,4.6);
+  \draw (0,4.32) rectangle (6,4.6);
+  \node[anchor=west] at (6.1,4.46) {};
+  \fill[orange!18] (0,1.72) rectangle (6,2.0);
+  \draw (0,1.72) rectangle (6,2.0);
+  \node[anchor=west] at (6.1,1.86) {lower halo from rank 2};
+
+  % rank 2
+  \fill[blue!10] (0,-0.6) rectangle (6,1.72);
+  \draw (0,-0.6) rectangle (6,1.72);
+  \node at (3,0.55) {\textbf{Rank 2} owns $n_2$ interior rows};
+  \fill[orange!18] (0,1.72) rectangle (6,2.0);
+  \draw (0,1.72) rectangle (6,2.0);
+  \fill[orange!35] (0,-0.88) rectangle (6,-0.6);
+  \draw (0,-0.88) rectangle (6,-0.6);
+  \node[anchor=west] at (6.1,-0.74) {global row $H-1$: fixed ambient};
+
+  % exchange arrows
+  \draw[{Latex[length=1.6mm]}-{Latex[length=1.6mm]}, thick, red!65!black]
+        (3,4.30) -- (3,4.62);
+  \node[anchor=east, font=\tiny, text=red!65!black] at (2.9,4.46) {exchange};
+  \draw[{Latex[length=1.6mm]}-{Latex[length=1.6mm]}, thick, red!65!black]
+        (3,1.70) -- (3,2.02);
+  \node[anchor=east, font=\tiny, text=red!65!black] at (2.9,1.86) {exchange};
+
+  \node[anchor=west, font=\tiny] at (6.1,3.15) {upper halo from rank 0 is the strip at $y=4.32$};
+  \node[anchor=west, font=\tiny] at (6.1,2.9) {each rank also keeps columns 0 and $W-1$ at ambient};
+\end{tikzpicture}
+\caption{Row-wise MPI decomposition with three ranks. Blue regions are
+owned interior rows; orange strips are halo or fixed boundary rows. Each
+rank exchanges one row with each neighbour per time step.}
+\label{fig:mpidecomp}
+\end{figure}
+
+\subsection{Distributing the Material Map}
+
+The material map is distributed once, before the first time step.
+Rank~0 holds the global array and scatters contiguous blocks:
+
+\begin{lstlisting}[caption={Decomposition and material scatter in \code{src/mpi\_solver.cpp}.},label={lst:mpiscatter}]
+const int interior_rows = H - 2;
+const int base_rows = interior_rows / comm_size;
+const int rem_rows  = interior_rows % comm_size;
+
+std::vector<int> counts(comm_size, 0);
+std::vector<int> displs(comm_size, 0);
+int active_ranks = 0;
+int running_offset = W;      // interior rows start at global index W
+
+for (int p = 0; p < comm_size; ++p) {
+    const int r_cnt = base_rows + (p < rem_rows ? 1 : 0);
+    counts[p] = r_cnt * W;
+    displs[p] = running_offset;
+    running_offset += counts[p];
+    if (r_cnt > 0) active_ranks = p + 1;
+}
+
+MPI_Scatterv(send_mats, counts.data(), displs.data(), MPI_UNSIGNED_CHAR,
+             local_mats.data(), local_rows * W, MPI_UNSIGNED_CHAR,
+             0, MPI_COMM_WORLD);
+\end{lstlisting}
+
+The counts and displacements are expressed in elements, not bytes. The
+displacement starts at $W$ because the first $W$ elements of the global
+array belong to the fixed top boundary row. Using \code{MPI\_Scatterv}
+rather than \code{MPI\_Scatter} is necessary because the row counts are
+not equal when $H-2$ is not divisible by $P$.
+
+\subsection{Halo Exchange}
+
+At every time step each rank fills its two halo rows from its
+neighbours:
+
+\begin{lstlisting}[caption={Paired halo exchange in \code{src/mpi\_solver.cpp}.},label={lst:mpihalo}]
+MPI_Sendrecv(
+    local_current.data() + W, W, MPI_DOUBLE, up_rank, 100,
+    local_current.data(), W, MPI_DOUBLE, up_rank, 200,
+    MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+
+MPI_Sendrecv(
+    local_current.data() + static_cast<std::size_t>(local_rows) * W,
+    W, MPI_DOUBLE, down_rank, 200,
+    local_current.data() + static_cast<std::size_t>(local_rows + 1) * W,
+    W, MPI_DOUBLE, down_rank, 100,
+    MPI_COMM_WORLD, MPI_STATUS_IGNORE);
+\end{lstlisting}
+
+The first call sends the rank's first owned row upwards and receives the
+neighbour's last owned row into the upper halo. The second call sends the
+rank's last owned row downwards and receives the neighbour's first owned
+row into the lower halo. Tags 100 and 200 distinguish the two messages so
+that a receive cannot match the wrong send. Because both calls are
+\code{MPI\_Sendrecv}, every rank posts a send and a receive together and
+the exchange cannot deadlock. A boundary rank passes
+\code{MPI\_PROC\_NULL}, which makes the call a no-op while leaving the
+fixed ambient row untouched.
+
+The exchange copies the previous state, because it reads
+\code{local\_current} before the local compute writes
+\code{local\_next}. This ordering is what allows the halo and the interior
+to be consistent: all values used in a step belong to the same time
+level.
+
+\subsection{Interior Update and Boundary Columns}
+
+After the exchange, each rank updates its owned rows using the scalar
+kernel. The local left and right boundary columns are set to ambient
+inside the row loop:
+
+\begin{lstlisting}[caption={Interior update on a rank in \code{src/mpi\_solver.cpp}.},label={lst:mpicompute}]
+local_next[row_off] = cfg.ambient_temp;
+local_next[row_off + (W - 1)] = cfg.ambient_temp;
+
+for (int c = 1; c < W - 1; ++c) {
+    const auto mat = static_cast<MaterialType>(local_mats[mat_row_off + c]);
+    local_next[row_off + c] = compute_cell_from_values(
+        local_current[row_off + c],
+        local_current[up_off + c],
+        local_current[dn_off + c],
+        local_current[row_off + (c - 1)],
+        local_current[row_off + (c + 1)],
+        mat, cfg);
+}
+\end{lstlisting}
+
+The offsets \code{row\_off}, \code{up\_off}, and \code{dn\_off} are
+computed once per row from the row index, so the inner loop performs
+additions rather than multiplications to address neighbours. This is a
+real difference from the serial kernel, which recomputes the row-major
+index for every access. It contributes to the observation that the MPI
+kernel at one process is faster than the serial kernel at the same grid
+size.
+
+\subsection{Collecting the Result and Timing}
+
+Only rank~0 reconstructs the global field. The gather reverses the
+scatter and skips the halo row:
+
+\begin{lstlisting}[caption={Result collection in \code{src/mpi\_solver.cpp}.},label={lst:mpigather}]
+double* recv_temps = (rank == 0) ? root_grid.current.data() : nullptr;
+MPI_Gatherv(local_current.data() + W, local_rows * W, MPI_DOUBLE,
+            recv_temps, counts.data(), displs.data(), MPI_DOUBLE,
+            0, MPI_COMM_WORLD);
+\end{lstlisting}
+
+The global top and bottom rows of \code{root\_grid.current} were
+initialised to ambient and are never overwritten by the gather, because
+the displacement of the first block is $W$. The left and right boundary
+columns are written by each rank as ambient, so they are collected
+correctly with the interior rows.
+
+Timing uses \code{MPI\_Wtime()} around the time-step loop, after an
+\code{MPI\_Barrier}. The local elapsed time on each rank is reduced with
+\code{MPI\_MAX} and broadcast, so the reported time is the slowest rank's
+time rather than rank~0's time. The scatter, buffer allocation, gather,
+and validation are outside the timed region. This makes the MPI timing
+comparable with the OpenMP timing, which likewise excludes allocation and
+I/O, and it is the reason the reported time measures the distributed
+compute plus halo exchange rather than the complete program.
+
+\subsection{Correctness Argument}
+
+The MPI result is identical to the serial result for three reasons.
+First, every interior cell is updated with the same scalar kernel and the
+same five neighbour values. Second, the halo exchange supplies exactly
+the values that the serial solver would read from the neighbouring rows;
+the exchange copies rows that have already been computed at the same time
+level, not values that are being modified. Third, the gather places each
+row at its original displacement, so the reconstructed global field is
+the same field. The only cells not computed by the MPI solver are the
+fixed boundary cells, and those are ambient by definition. The
+benchmark's measured maximum absolute error of zero for all twelve
+configurations confirms this argument.
+
+\section{Detailed Comparison}
+
+\subsection{Decomposition and Data Movement}
+
+The OpenMP solver moves no data. All threads read the same arrays, and
+the only cost of decomposition is that each thread works on a different
+row block. The MPI solver moves data twice: once at start-up to scatter
+the material map, and once at the end to gather the temperature field.
+Between those points it moves two rows per rank per step. For a
+$2048\times2048$ grid with four ranks, each exchange is
+$2 \times 2048 \times 8 = 32$\,KB per rank per step, while each rank
+computes about $511 \times 2046 \approx 1.05$ million cell updates. The
+communication-to-computation ratio is therefore small, less than a tenth
+of a percent in volume, but the latency of the exchange and the
+cost of progressing the messages are not negligible on a laptop.
+
+\subsection{Synchronisation Cost}
+
+OpenMP synchronises with barriers. A barrier is cheap when the threads
+arrive together, but it exposes any imbalance: the slowest thread
+determines when the next step begins. Because rows are uniform, the
+imbalance in this project is caused mostly by hardware effects such as
+cache conflicts and frequency variation rather than by unequal work. MPI
+synchronises implicitly through the blocking send and receive. A rank
+cannot start its interior update until both halo rows have arrived, so
+the step time is the maximum of the two neighbours' send times, and any
+delay on one rank propagates to its neighbours.
+
+\subsection{Memory Behaviour}
+
+Both parallel versions suffer from the same underlying limit: the stencil
+reads five values and writes one for every cell, so the working set grows
+as $17HW$ bytes and the arithmetic intensity is about 0.2\,flop/byte.
+OpenMP threads share the last-level cache, and the aggregate demand on
+main memory grows with the thread count. MPI ranks have private address
+spaces and private caches, which can reduce cache contention, but each
+rank's subdomain is smaller and the aggregate working set is the same.
+Neither model reduces the fundamental memory traffic of the sweep.
+
+\subsection{Scalability Expectations}
+
+OpenMP scalability is bounded by the number of physical cores, the
+memory bandwidth, and the barrier cost. On a four-core, eight-thread
+processor, the best case is a speedup near four; in practice the
+memory-bound nature of the stencil pulls the curve below that, and the
+hyper-threaded threads add contention rather than throughput. MPI
+scalability is bounded by the same memory limit plus the
+communication-to-computation ratio, which grows with the number of ranks
+because each rank's subdomain becomes thinner while the halo perimeter
+stays the same. For a one-dimensional decomposition of a square grid,
+the ratio of communicated values to computed cells is approximately
+$2P/(H-2)$. At $P=4$ and $H=2048$ this is below one percent, so the
+measured MPI slowdown at four processes cannot be explained by message
+volume alone; it must involve latency, process scheduling, memory-system
+contention, and measurement variation.
+
+\section{Build and Execution}
+
+The project is built with two batch files. \code{build.bat} initialises
+the MSVC x64 environment and compiles \code{serial\_sim.exe},
+\code{tests\_serial.exe}, \code{compare\_omp.exe}, \code{benchmark.exe},
+and \code{export\_frames.exe} with \code{/std:c++17 /O2}; the OpenMP
+targets additionally use \code{/openmp}. \code{build\_mpi.bat} locates
+the MS-MPI SDK, compiles the MPI sources with \code{msmpi.lib}, and
+produces \code{mpi\_sim.exe}. Typical invocations are:
+
+\begin{lstlisting}[language=bash, caption={Representative build and run commands.},label={lst:commands}]
+build.bat
+build_mpi.bat
+
+serial_sim.exe --size 256 --steps 500 --seed 42 --export
+compare_omp.exe --size 256 --steps 500 --seed 42 --export
+benchmark.exe
+
+mpiexec -n 4 mpi_sim.exe --size 256 --steps 500 --seed 42
+mpiexec -n 1 mpi_sim.exe --benchmark
+mpiexec -n 2 mpi_sim.exe --benchmark
+mpiexec -n 4 mpi_sim.exe --benchmark
+
+export_frames.exe
+\end{lstlisting}
+
+The MPI benchmark mode runs the three process counts separately and
+merges the resulting files into \code{mpi\_benchmarks.json} with the
+Python helper \code{scripts/merge\_mpi\_benchmarks.py}. Running each
+process count as a separate \code{mpiexec} invocation keeps the process
+startup cost out of the timed region and produces one record per
+configuration.
+
+\section{Summary}
+
+The serial solver establishes a simple, verifiable reference. The
+OpenMP solver (Section~\ref{sec:omp}) preserves the reference arithmetic
+while distributing rows across a persistent thread team, with barriers
+around a single-threaded buffer swap. The MPI solver preserves the
+arithmetic again while
+replacing shared memory with explicit halo exchange and collective
+distribution and collection. The next chapters evaluate how these
+structural differences translate into measured performance, and how the
+resulting fields are presented to a user.

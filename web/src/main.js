@@ -1,0 +1,161 @@
+import { initApp } from './core/app.js';
+import { createSimulationMetrics } from './validation/simulationMetrics.js';
+import { createDashboard } from './ui/dashboard.js';
+
+const el = {
+  statusBadge: document.getElementById('status-badge'),
+  gridDims: document.getElementById('grid-dims'),
+  canvasHost: document.getElementById('canvas-host'),
+  statBuildings: document.getElementById('stat-buildings'),
+  statMaxHeight: document.getElementById('stat-max-height'),
+  statTrees: document.getElementById('stat-trees'),
+  statTraffic: document.getElementById('stat-traffic'),
+  navDims: document.getElementById('nav-dims'),
+  navTotal: document.getElementById('nav-total'),
+  navValid: document.getElementById('nav-valid'),
+  navBlocked: document.getElementById('nav-blocked'),
+  navTime: document.getElementById('nav-time'),
+  valStart: document.getElementById('val-start'),
+  valDest: document.getElementById('val-dest'),
+  selectionFeedback: document.getElementById('selection-feedback'),
+  btnModeStart: document.getElementById('btn-mode-start'),
+  btnModeDest: document.getElementById('btn-mode-dest'),
+  selectAltitude: document.getElementById('select-altitude'),
+  selectSpacing: document.getElementById('select-spacing'),
+  selectVisLayer: document.getElementById('select-vis-layer'),
+  togGrid: document.getElementById('tog-grid'),
+  togValid: document.getElementById('tog-valid'),
+  togBlocked: document.getElementById('tog-blocked'),
+  togBounds: document.getElementById('tog-bounds'),
+  preset1: document.getElementById('preset-1'),
+  preset2: document.getElementById('preset-2'),
+  preset3: document.getElementById('preset-3'),
+  btnClearMarkers: document.getElementById('btn-clear-markers'),
+  selectAlgo: document.getElementById('select-algo'),
+  togSmooth: document.getElementById('tog-smooth'),
+  togExplored: document.getElementById('tog-explored'),
+  btnCalcPath: document.getElementById('btn-calc-path'),
+  btnClearPath: document.getElementById('btn-clear-path'),
+  pathStatus: document.getElementById('path-status'),
+  compareMetrics: document.getElementById('compare-metrics'),
+  cmpConfigLabel: document.getElementById('cmp-config-label'),
+  pmNodes: document.getElementById('pm-nodes'),
+  cmpDijkstra: document.getElementById('cmp-dijkstra'),
+  cmpAstar: document.getElementById('cmp-astar'),
+  cmpCostMatch: document.getElementById('cmp-cost-match'),
+  cmpLength: document.getElementById('cmp-length'),
+  btnSpawnUav: document.getElementById('btn-spawn-uav'),
+  btnStartFlight: document.getElementById('btn-start-flight'),
+  btnPauseFlight: document.getElementById('btn-pause-flight'),
+  btnResetFlight: document.getElementById('btn-reset-flight'),
+  rangeSpeed: document.getElementById('range-speed'),
+  valSpeed: document.getElementById('val-speed'),
+  uavStatusMsg: document.getElementById('uav-status-msg'),
+  uavState: document.getElementById('uav-state'),
+  uavPos: document.getElementById('uav-pos'),
+  uavAlgo: document.getElementById('uav-algo'),
+  uavWp: document.getElementById('uav-wp'),
+  uavAlt: document.getElementById('uav-alt'),
+  uavSpeed: document.getElementById('uav-speed'),
+  uavDist: document.getElementById('uav-dist'),
+  uavRem: document.getElementById('uav-rem'),
+  uavProg: document.getElementById('uav-prog'),
+  togSensors: document.getElementById('tog-sensors'),
+  togSensorRays: document.getElementById('tog-sensor-rays'),
+  togSensorVertical: document.getElementById('tog-sensor-vertical'),
+  togSensorDown: document.getElementById('tog-sensor-down'),
+  btnBirdDec: document.getElementById('btn-bird-dec'),
+  valBirdCount: document.getElementById('val-bird-count'),
+  btnBirdInc: document.getElementById('btn-bird-inc'),
+  btnUavDec: document.getElementById('btn-uav-dec'),
+  valUavCount: document.getElementById('val-uav-count'),
+  btnUavInc: document.getElementById('btn-uav-inc'),
+  btnObsRandom: document.getElementById('btn-obs-random'),
+  btnObsControlled: document.getElementById('btn-obs-controlled'),
+  randomObstacleControls: document.getElementById('random-obstacle-controls'),
+  controlledObstacleControls: document.getElementById('controlled-obstacle-controls'),
+  ctrlPCross: document.getElementById('ctrl-p-cross'),
+  ctrlPDescend: document.getElementById('ctrl-p-descend'),
+  ctrlPHeadOn: document.getElementById('ctrl-p-headon'),
+  ctrlPParallel: document.getElementById('ctrl-p-parallel'),
+  ctrlPAway: document.getElementById('ctrl-p-away'),
+  ctrlPMulti: document.getElementById('ctrl-p-multi'),
+  togCtrlDebug: document.getElementById('tog-ctrl-debug'),
+  btnCtrlReset: document.getElementById('btn-ctrl-reset'),
+  ctrlType: document.getElementById('ctrl-type'),
+  ctrlScenario: document.getElementById('ctrl-scenario'),
+  ctrlX: document.getElementById('ctrl-x'),
+  ctrlY: document.getElementById('ctrl-y'),
+  ctrlZ: document.getElementById('ctrl-z'),
+  ctrlSpeed: document.getElementById('ctrl-speed'),
+  btnCtrlSpawn: document.getElementById('btn-ctrl-spawn'),
+  ctrlObstacleList: document.getElementById('ctrl-obstacle-list'),
+  senStatus: document.getElementById('sen-status'),
+  senActiveObs: document.getElementById('sen-active-obs'),
+  senDetected: document.getElementById('sen-detected'),
+  senClosestDist: document.getElementById('sen-closest-dist'),
+  senRelAlt: document.getElementById('sen-rel-alt'),
+  senClosestType: document.getElementById('sen-closest-type'),
+  senClosestSensor: document.getElementById('sen-closest-sensor'),
+  togAvoidance: document.getElementById('tog-avoidance'),
+  togSafetyZones: document.getElementById('tog-safety-zones'),
+  togAltRoute: document.getElementById('tog-alt-route'),
+  hudSafetyBanner: document.getElementById('hud-safety-banner'),
+  avRisk: document.getElementById('av-risk'),
+  avState: document.getElementById('av-state'),
+  avObstacle: document.getElementById('av-obstacle'),
+  avMinSep: document.getElementById('av-min-sep'),
+  avTcpa: document.getElementById('av-tcpa'),
+  avRoute: document.getElementById('av-route'),
+  avReplans: document.getElementById('av-replans'),
+  anStatus: document.getElementById('an-status'),
+  anPlanTime: document.getElementById('an-plan-time'),
+  anGraphCost: document.getElementById('an-graph-cost'),
+  anGeomLen: document.getElementById('an-geom-len'),
+  anExplored: document.getElementById('an-explored'),
+  anReplans: document.getElementById('an-replans'),
+  anDuration: document.getElementById('an-duration'),
+  anMinSep: document.getElementById('an-min-sep'),
+  anViolations: document.getElementById('an-violations'),
+  camIso: document.getElementById('cam-iso'),
+  camElevated: document.getElementById('cam-elevated'),
+  camTop: document.getElementById('cam-top'),
+  camPersp: document.getElementById('cam-persp'),
+  camFollow: document.getElementById('cam-follow'),
+  camCockpit: document.getElementById('cam-cockpit'),
+  camReset: document.getElementById('cam-reset'),
+};
+
+const metrics = createSimulationMetrics();
+const dashboard = createDashboard(el, metrics);
+let lastTelemetry = null;
+let lastSafety = null;
+
+initApp({
+  canvasHost: el.canvasHost,
+  onReady: dashboard.onReady,
+  onNavUpdate: dashboard.onNavUpdate,
+  onSelectionFeedback: dashboard.onSelectionFeedback,
+  onPathUpdate: dashboard.onPathUpdate,
+  onFlightUpdate(telemetry, spawned, dtSec = 0) {
+    lastTelemetry = telemetry;
+    const snap = metrics.update({ dtSec, telemetry, safetyStatus: lastSafety });
+    dashboard.hud.updateFlight(telemetry, spawned, el.selectAlgo.value.toUpperCase());
+    dashboard.hud.updateAnalytics(snap);
+  },
+  onSensorUpdate: dashboard.hud.updateSensors,
+  onSafetyUpdate(status) {
+    lastSafety = status;
+    dashboard.hud.updateSafety(status);
+    if (lastTelemetry) {
+      const snap = metrics.update({ dtSec: 0, telemetry: lastTelemetry, safetyStatus: status });
+      dashboard.hud.updateAnalytics(snap);
+    }
+  },
+  onError(err) {
+    el.statusBadge.textContent = `Error: ${err.message}`;
+    el.statusBadge.className = 'badge badge-error';
+  },
+}).then((app) => {
+  dashboard.bindApp(app);
+});

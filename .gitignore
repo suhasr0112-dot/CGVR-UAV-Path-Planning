@@ -1,0 +1,57 @@
+# ---- Build artifacts (MSVC / CMake) ----
+build/
+*.obj
+*.exe
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.idb
+*.pch
+*.res
+
+# ---- Visual Studio / IDE ----
+.vs/
+*.sln
+*.vcxproj
+*.vcxproj.*
+.vscode/
+.idea/
+
+# ---- Web frontend ----
+web/node_modules/
+web/dist/
+web/.vite/
+node_modules/
+dist/
+
+# ---- Python ----
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# ---- LaTeX build output ----
+*.aux
+*.log
+*.toc
+*.lof
+*.lot
+*.out
+*.bbl
+*.blg
+*.synctex.gz
+*.fls
+*.fdb_latexmk
+
+# ---- Generated archives / temporary data ----
+*.zip
+*.tmp
+*.bak
+results/benchmarks/archive_*/
+Thumbs.db
+.DS_Store
+
+# ---- Simulation/build scratch output (not needed in the repo) ----
+report-generated/report-generated.zip
